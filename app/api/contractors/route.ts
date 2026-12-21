@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { getContractorRepository, normalizeFsa, type ContractorInput } from "@/lib/workflow/repository"
+import { deleteContractorLogo, uploadContractorLogo } from "@/lib/providers/contractor-logos"
 import { sanitizeWebsite, toPublicContractor } from "@/lib/public-contractors"
 
 export const runtime = "nodejs"
@@ -29,16 +30,22 @@ export async function GET(req: Request) {
  * The application is stored with status "pending" for an admin to review.
  */
 export async function POST(req: Request) {
-  let body: Partial<ContractorInput> & { postalCode?: string; onboarding?: Record<string, unknown> }
+  let body: Partial<ContractorInput> & { postalCode?: string; logoDataUrl?: string; onboarding?: Record<string, unknown> }
   try {
     body = await req.json()
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 })
   }
 
-  if (!body.company || !body.contactName || !body.email) {
+  const company = typeof body.company === "string" ? body.company.trim() : ""
+  const contactName = typeof body.contactName === "string" ? body.contactName.trim() : ""
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
+  if (
+    !company || company.length > 160 || !contactName || contactName.length > 120 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160
+  ) {
     return NextResponse.json(
-      { error: "Company, contact name, and email are required." },
+      { error: "Enter a valid company name, contact name, and email address." },
       { status: 400 },
     )
   }
@@ -58,14 +65,17 @@ export async function POST(req: Request) {
   // store multi-MB payloads; the client also caps the file before uploading.
   const description =
     typeof body.description === "string" ? body.description.trim().slice(0, 1000) : undefined
+  const yearValue = Number(body.yearEstablished)
   const yearEstablished =
-    Number.isFinite(Number(body.yearEstablished)) && Number(body.yearEstablished) > 1800
-      ? Math.floor(Number(body.yearEstablished))
+    Number.isInteger(yearValue) && yearValue > 1800 && yearValue <= new Date().getFullYear()
+      ? yearValue
       : undefined
-  const logoUrl =
-    typeof body.logoUrl === "string" && body.logoUrl.startsWith("data:image/") && body.logoUrl.length < 1_500_000
-      ? body.logoUrl
-      : undefined
+  const logoDataUrl =
+    typeof body.logoDataUrl === "string"
+      ? body.logoDataUrl
+      : typeof body.logoUrl === "string" && body.logoUrl.startsWith("data:image/")
+        ? body.logoUrl
+        : undefined
 
   const onboarding =
     body.onboarding && typeof body.onboarding === "object" && !Array.isArray(body.onboarding)
@@ -75,25 +85,49 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Application details are too large." }, { status: 400 })
   }
   const website = sanitizeWebsite(body.website) ?? undefined
+  const phone = typeof body.phone === "string" ? body.phone.trim().slice(0, 40) : undefined
+  const serviceArea = typeof body.serviceArea === "string" ? body.serviceArea.trim().slice(0, 120) : undefined
+  const specialties = Array.isArray(body.specialties)
+    ? body.specialties.filter((value): value is string => typeof value === "string").slice(0, 20).map((value) => value.trim().slice(0, 80))
+    : []
 
   const repo = getContractorRepository()
-  const contractor = await repo.create({
-    company: body.company,
-    contactName: body.contactName,
-    email: body.email,
-    phone: body.phone,
-    serviceArea: body.serviceArea,
-    postalPrefix: fsa,
-    specialties: body.specialties ?? [],
-    description,
-    yearEstablished,
-    logoUrl,
-    website,
-    onboarding,
-  })
+  let logoKey: string | undefined
+  try {
+    if (logoDataUrl) {
+      if (logoDataUrl.length > 1_500_000) {
+        return NextResponse.json({ error: "Logo must be smaller than 1 MB." }, { status: 400 })
+      }
+      logoKey = (await uploadContractorLogo(logoDataUrl)).key
+    }
 
-  return NextResponse.json(
-    { ok: true, id: contractor.id, status: contractor.status },
-    { status: 201 },
-  )
+    const contractor = await repo.create({
+      company,
+      contactName,
+      email,
+      phone,
+      serviceArea,
+      postalPrefix: fsa,
+      specialties,
+      description,
+      yearEstablished,
+      logoKey,
+      website,
+      onboarding,
+    })
+
+    return NextResponse.json(
+      { ok: true, id: contractor.id, status: contractor.status },
+      { status: 201 },
+    )
+  } catch (error) {
+    if (logoKey) await deleteContractorLogo(logoKey).catch(() => undefined)
+    if (error instanceof Error && error.name === "InvalidContractorLogoError") {
+      return NextResponse.json({ error: error.message }, { status: 400 })
+    }
+    return NextResponse.json(
+      { error: "Application could not be saved. Please try again." },
+      { status: 503 },
+    )
+  }
 }

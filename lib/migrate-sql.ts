@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS contractors (
   description   VARCHAR(1000),
   year_established INTEGER,
   logo_url      TEXT,
+  logo_key      TEXT,
   website       VARCHAR(500),
   onboarding    JSONB NOT NULL DEFAULT '{}'::jsonb,
   verified_business BOOLEAN NOT NULL DEFAULT false,
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS contractors (
 ALTER TABLE contractors ADD COLUMN IF NOT EXISTS description VARCHAR(1000);
 ALTER TABLE contractors ADD COLUMN IF NOT EXISTS year_established INTEGER;
 ALTER TABLE contractors ADD COLUMN IF NOT EXISTS logo_url TEXT;
+ALTER TABLE contractors ADD COLUMN IF NOT EXISTS logo_key TEXT;
 ALTER TABLE contractors ADD COLUMN IF NOT EXISTS website VARCHAR(500);
 ALTER TABLE contractors ADD COLUMN IF NOT EXISTS onboarding JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE contractors ADD COLUMN IF NOT EXISTS verified_business BOOLEAN NOT NULL DEFAULT false;
@@ -51,6 +53,10 @@ CREATE INDEX IF NOT EXISTS idx_contractors_status ON contractors(status);
 CREATE INDEX IF NOT EXISTS idx_contractors_postal_prefix ON contractors(postal_prefix);
 CREATE INDEX IF NOT EXISTS idx_contractors_approved_area
   ON contractors(postal_prefix) WHERE status = 'approved';
+-- Matches the metro filter expression in DbContractorRepository.findNearest.
+CREATE INDEX IF NOT EXISTS idx_contractors_approved_area_match
+  ON contractors (UPPER(LEFT(postal_prefix, 2)), UPPER(LEFT(postal_prefix, 3)), created_at DESC)
+  WHERE status = 'approved';
 
 CREATE TABLE IF NOT EXISTS measurement_requests (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),

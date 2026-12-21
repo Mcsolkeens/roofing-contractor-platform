@@ -32,8 +32,10 @@ export interface Contractor {
   description?: string
   /** Year the company was established, e.g. 2008. */
   yearEstablished?: number
-  /** Company logo as a data URL (uploaded on the application form). */
+  /** Legacy logo URL retained for profiles created before S3 storage. */
   logoUrl?: string
+  /** Private S3 object key for the company logo. */
+  logoKey?: string
   website?: string
   onboarding?: Record<string, unknown>
   verifiedBusiness: boolean
@@ -61,6 +63,7 @@ export interface ContractorInput {
   description?: string
   yearEstablished?: number
   logoUrl?: string
+  logoKey?: string
   website?: string
   onboarding?: Record<string, unknown>
 }
@@ -303,6 +306,7 @@ interface ContractorRow {
   description: string | null
   year_established: number | null
   logo_url: string | null
+  logo_key: string | null
   website: string | null
   onboarding: Record<string, unknown> | null
   verified_business: boolean
@@ -329,6 +333,7 @@ function mapContractor(r: ContractorRow): Contractor {
     description: r.description ?? undefined,
     yearEstablished: r.year_established ?? undefined,
     logoUrl: r.logo_url ?? undefined,
+    logoKey: r.logo_key ?? undefined,
     website: r.website ?? undefined,
     onboarding: r.onboarding ?? {},
     verifiedBusiness: r.verified_business ?? false,
@@ -346,8 +351,8 @@ export class DbContractorRepository implements ContractorRepository {
     const { rows } = await query<ContractorRow>(
       `INSERT INTO contractors (
          company, contact_name, email, phone, service_area, postal_prefix, specialties,
-         description, year_established, logo_url, website, onboarding
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+         description, year_established, logo_url, logo_key, website, onboarding
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
       [
         input.company,
         input.contactName,
@@ -359,6 +364,7 @@ export class DbContractorRepository implements ContractorRepository {
         input.description ?? null,
         input.yearEstablished ?? null,
         input.logoUrl ?? null,
+        input.logoKey ?? null,
         input.website ?? null,
         JSON.stringify(input.onboarding ?? {}),
       ],
@@ -576,12 +582,11 @@ export class DbMeasurementRequestRepository implements MeasurementRequestReposit
 /* ------------------------------------------------------------------ */
 
 function useAurora(): boolean {
-  const driver = (process.env.DATA_DRIVER || "").toLowerCase()
-  if (driver === "aurora" || driver === "db" || driver === "postgres") return true
+  const driver = (process.env.DATA_DRIVER || "aurora").toLowerCase()
   if (driver === "memory") return false
-  // Auto mode selects the specifically named RoofPitch Aurora connection when
-  // its host is present; the legacy generic PGHOST is deliberately ignored.
-  return Boolean(process.env.DATABASE_URL || process.env.ROOFPITCH_NEW_PGHOST)
+  if (driver === "url" || driver === "local") return Boolean(process.env.DATABASE_URL)
+  if (driver === "aurora" || driver === "db" || driver === "postgres" || driver === "auto") return true
+  throw new Error(`Unsupported DATA_DRIVER: ${driver}`)
 }
 
 /**
@@ -594,9 +599,9 @@ function useAurora(): boolean {
 let dbUnavailable = false
 
 /**
- * Wraps a database repository so any failing async method transparently falls
- * back to an in-memory implementation. Keeps production functional while the
- * Aurora connection is being provisioned.
+ * Read methods may fall back to seeded in-memory data while Aurora is being
+ * provisioned. Writes always fail visibly so the app never claims data was saved
+ * when it only exists in a process-local map.
  */
 function withFallback<T extends object>(primary: T, fallback: T): T {
   return new Proxy(primary, {
@@ -605,15 +610,21 @@ function withFallback<T extends object>(primary: T, fallback: T): T {
       if (typeof primaryValue !== "function") return primaryValue
       const fallbackValue = Reflect.get(fallback, prop, fallback)
       return async (...args: unknown[]) => {
-        if (dbUnavailable) {
+        const readMethods = new Set([
+          "listByStatus", "getById", "findNearest", "findByIds",
+          "findById", "findByJobId", "listRecent", "listInProgress",
+        ])
+        const canUseFallback = readMethods.has(String(prop))
+        if (dbUnavailable && canUseFallback) {
           return (fallbackValue as (...a: unknown[]) => unknown).apply(fallback, args)
         }
         try {
           return await (primaryValue as (...a: unknown[]) => Promise<unknown>).apply(target, args)
         } catch (err) {
           dbUnavailable = true
+          if (!canUseFallback) throw err
           console.log(
-            `[v0] Database unavailable (${String(prop)}): ${(err as Error).message}. Falling back to in-memory store.`,
+            `[v0] Database unavailable (${String(prop)}): ${(err as Error).message}. Falling back to in-memory reads.`,
           )
           return (fallbackValue as (...a: unknown[]) => unknown).apply(fallback, args)
         }

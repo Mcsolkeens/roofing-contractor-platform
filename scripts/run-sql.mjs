@@ -19,7 +19,11 @@ const requiredEnv = (name) => {
 }
 
 async function main() {
-  const useUrl = Boolean(process.env.DATABASE_URL)
+  const driver = (process.env.DATA_DRIVER || "aurora").toLowerCase()
+  const useUrl = driver === "url" || driver === "local"
+  if (!useUrl && !["aurora", "db", "postgres", "auto"].includes(driver)) {
+    throw new Error(`Unsupported DATA_DRIVER: ${driver}`)
+  }
   let pool
 
   if (useUrl) {

@@ -10,15 +10,15 @@ export async function GET() {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 })
   }
 
-  const driver = (process.env.DATA_DRIVER || "auto").toLowerCase()
-  const usingAurora = driver === "aurora" || driver === "db" || driver === "postgres"
+  const driver = (process.env.DATA_DRIVER || "aurora").toLowerCase()
+  const usingDatabase = ["aurora", "db", "postgres", "auto", "url", "local"].includes(driver)
 
   // Only probe when a database is expected; memory mode is always "ok".
-  const db = usingAurora ? await pingDatabase() : { ok: true }
+  const db = usingDatabase ? await pingDatabase() : { ok: true }
 
   return NextResponse.json({
     driver,
-    persistent: usingAurora && db.ok,
+    persistent: usingDatabase && db.ok,
     dbReachable: db.ok,
     error: db.ok ? undefined : db.error,
   })

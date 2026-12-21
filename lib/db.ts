@@ -26,18 +26,18 @@ function requiredEnv(name: string): string {
 let poolPromise: Promise<Pool> | null = null
 
 async function createPool(): Promise<Pool> {
-  const driver = (process.env.DATA_DRIVER || "auto").toLowerCase()
-  const useNamedAurora =
-    driver === "aurora" ||
-    driver === "db" ||
-    (driver === "auto" && Boolean(process.env.ROOFPITCH_NEW_PGHOST))
+  const driver = (process.env.DATA_DRIVER || "aurora").toLowerCase()
 
-  if (process.env.DATABASE_URL && !useNamedAurora) {
+  if (driver === "url" || driver === "local") {
     return new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString: requiredEnv("DATABASE_URL"),
       ssl: process.env.DATABASE_SSL === "false" ? undefined : { rejectUnauthorized: false },
       max: 10,
     })
+  }
+
+  if (!["aurora", "db", "postgres", "auto"].includes(driver)) {
+    throw new Error(`Unsupported DATA_DRIVER: ${driver}`)
   }
 
   const accountId = requiredEnv(auroraEnv.accountId)
