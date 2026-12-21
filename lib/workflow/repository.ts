@@ -579,12 +579,9 @@ function useAurora(): boolean {
   const driver = (process.env.DATA_DRIVER || "").toLowerCase()
   if (driver === "aurora" || driver === "db" || driver === "postgres") return true
   if (driver === "memory") return false
-  // Auto mode: only talk to a database when an explicit connection string is set.
-  // We deliberately do NOT switch to Aurora just because PGHOST exists (the
-  // Aurora integration always injects PGHOST), because Aurora IAM auth cannot
-  // complete inside the v0 preview sandbox and would 500 every DB call. To use
-  // Aurora in the cloud, set DATA_DRIVER=aurora on the Vercel project.
-  return Boolean(process.env.DATABASE_URL)
+  // Auto mode selects the specifically named RoofPitch Aurora connection when
+  // its host is present; the legacy generic PGHOST is deliberately ignored.
+  return Boolean(process.env.DATABASE_URL || process.env.ROOFPITCH_NEW_PGHOST)
 }
 
 /**

@@ -1,25 +1,38 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { Pool, type PoolClient } from "pg"
 
-/**
- * Database connection.
- *
- * Supports two connection modes so the same code runs locally and in the cloud:
- *
- *   1. DATABASE_URL set        -> plain password/SSL connection (local Docker
- *                                 Postgres, or any hosted Postgres).
- *   2. Aurora IAM (no URL)     -> short-lived IAM auth token via the RDS Signer
- *                                 and the project's Vercel OIDC role. This is how
- *                                 production talks to Amazon Aurora PostgreSQL.
- *
- * The pool is created lazily so importing this module never opens a connection
- * (the app can boot with DATA_DRIVER=memory and no database at all).
- */
+const auroraEnv = {
+  accountId: "ROOFPITCH_NEW_AWS_ACCOUNT_ID",
+  region: "ROOFPITCH_NEW_AWS_REGION",
+  roleArn: "ROOFPITCH_NEW_AWS_ROLE_ARN",
+  host: "ROOFPITCH_NEW_PGHOST",
+  database: "ROOFPITCH_NEW_PGDATABASE",
+  port: "ROOFPITCH_NEW_PGPORT",
+  user: "ROOFPITCH_NEW_PGUSER",
+} as const
 
+function requiredEnv(name: string): string {
+  const value = process.env[name]
+  if (!value) throw new Error(`Missing required environment variable: ${name}`)
+  return value
+}
+
+/**
+ * The pool is created lazily so importing this module never opens a connection.
+ * DATABASE_URL remains available for local Postgres; Aurora uses only the
+ * separately named RoofPitch connection so it cannot silently use the old one.
+ */
 let poolPromise: Promise<Pool> | null = null
 
 async function createPool(): Promise<Pool> {
-  // Mode 1: explicit connection string (local dev / any hosted Postgres).
-  if (process.env.DATABASE_URL) {
+  const driver = (process.env.DATA_DRIVER || "auto").toLowerCase()
+  const useNamedAurora =
+    driver === "aurora" ||
+    driver === "db" ||
+    (driver === "auto" && Boolean(process.env.ROOFPITCH_NEW_PGHOST))
+
+  if (process.env.DATABASE_URL && !useNamedAurora) {
     return new Pool({
       connectionString: process.env.DATABASE_URL,
       ssl: process.env.DATABASE_SSL === "false" ? undefined : { rejectUnauthorized: false },
@@ -27,29 +40,49 @@ async function createPool(): Promise<Pool> {
     })
   }
 
-  // Mode 2: Amazon Aurora PostgreSQL with IAM authentication.
+  const accountId = requiredEnv(auroraEnv.accountId)
+  const region = requiredEnv(auroraEnv.region)
+  const roleArn = requiredEnv(auroraEnv.roleArn)
+  const resourceArn = requiredEnv("ROOFPITCH_NEW_AWS_RESOURCE_ARN")
+  const host = requiredEnv(auroraEnv.host)
+  const roleAccountId = roleArn.split(":")[4]
+  const resourceAccountId = resourceArn.split(":")[4]
+  if (
+    !/^\d{12}$/.test(accountId) ||
+    roleAccountId !== accountId ||
+    resourceAccountId !== accountId
+  ) {
+    throw new Error("New Aurora account ID does not match its AWS role/resource configuration")
+  }
+  const port = Number(process.env[auroraEnv.port] || "5432")
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid Aurora port in ${auroraEnv.port}`)
+  }
+  const user = process.env[auroraEnv.user] || "postgres"
+  const database = process.env[auroraEnv.database] || "postgres"
+
   const { Signer } = await import("@aws-sdk/rds-signer")
   const { awsCredentialsProvider } = await import("@vercel/functions/oidc")
   const { attachDatabasePool } = await import("@vercel/functions")
 
   const signer = new Signer({
-    credentials: awsCredentialsProvider({
-      roleArn: process.env.AWS_ROLE_ARN!,
-      clientConfig: { region: process.env.AWS_REGION },
-    }),
-    region: process.env.AWS_REGION,
-    hostname: process.env.PGHOST!,
-    username: process.env.PGUSER || "postgres",
-    port: 5432,
+    credentials: awsCredentialsProvider({ roleArn, clientConfig: { region } }),
+    region,
+    hostname: host,
+    username: user,
+    port,
   })
 
   const pool = new Pool({
-    host: process.env.PGHOST,
-    database: process.env.PGDATABASE || "postgres",
-    port: 5432,
-    user: process.env.PGUSER || "postgres",
+    host,
+    database,
+    port,
+    user,
     password: () => signer.getAuthToken(),
-    ssl: { rejectUnauthorized: false },
+    ssl: {
+      ca: readFileSync(join(process.cwd(), "certs/rds-global-bundle.pem")),
+      rejectUnauthorized: true,
+    },
     max: 20,
   })
   attachDatabasePool(pool)
