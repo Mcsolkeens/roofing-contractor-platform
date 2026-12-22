@@ -2,6 +2,7 @@
 // Usage: node --env-file-if-exists=/vercel/share/.env.project scripts/run-sql.mjs scripts/001-setup-schema.sql
 import { readFileSync } from "node:fs"
 import path from "node:path"
+import { rootCertificates } from "node:tls"
 import pg from "pg"
 import { Signer } from "@aws-sdk/rds-signer"
 import { awsCredentialsProvider } from "@vercel/functions/oidc"
@@ -68,7 +69,7 @@ async function main() {
       user,
       password: () => signer.getAuthToken(),
       ssl: {
-        ca: readFileSync(path.join(process.cwd(), "certs/rds-global-bundle.pem")),
+        ca: [...rootCertificates, readFileSync(path.join(process.cwd(), "certs/rds-global-bundle.pem"))],
         rejectUnauthorized: true,
       },
       max: 4,

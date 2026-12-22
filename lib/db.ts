@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { rootCertificates } from "node:tls"
 import { Pool, type PoolClient } from "pg"
 
 const auroraEnv = {
@@ -80,7 +81,7 @@ async function createPool(): Promise<Pool> {
     user,
     password: () => signer.getAuthToken(),
     ssl: {
-      ca: readFileSync(join(process.cwd(), "certs/rds-global-bundle.pem")),
+      ca: [...rootCertificates, readFileSync(join(process.cwd(), "certs/rds-global-bundle.pem"))],
       rejectUnauthorized: true,
     },
     max: 20,
