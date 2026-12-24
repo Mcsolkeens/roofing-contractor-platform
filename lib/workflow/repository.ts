@@ -115,6 +115,7 @@ export interface MeasurementRequestRepository {
   findById(id: string): Promise<MeasurementRequest | undefined>
   findByJobId(jobId: string): Promise<MeasurementRequest | undefined>
   listRecent(limit: number): Promise<MeasurementRequest[]>
+  remove(id: string): Promise<boolean>
   /** Requests whose measurement was ordered but is not yet finished. */
   listInProgress(): Promise<MeasurementRequest[]>
 }
@@ -289,6 +290,10 @@ export class InMemoryMeasurementRequestRepository implements MeasurementRequestR
     return Array.from(memRequests.values())
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, limit)
+  }
+
+  async remove(id: string): Promise<boolean> {
+    return memRequests.delete(id)
   }
 
   async listInProgress(): Promise<MeasurementRequest[]> {
@@ -578,6 +583,14 @@ export class DbMeasurementRequestRepository implements MeasurementRequestReposit
       [limit],
     )
     return Promise.all(rows.map(mapRequest))
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const { rows } = await query<{ id: string }>(
+      `DELETE FROM measurement_requests WHERE id = $1 RETURNING id`,
+      [id],
+    )
+    return rows.length > 0
   }
 
   async listInProgress(): Promise<MeasurementRequest[]> {
