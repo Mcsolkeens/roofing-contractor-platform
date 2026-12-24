@@ -18,7 +18,7 @@ export async function GET(req: Request) {
   const repo = getContractorRepository()
   const contractors = postalCode
     ? await repo.findNearest(postalCode, limit)
-    : (await repo.listByStatus("approved")).slice(0, limit)
+    : (await repo.listByStatus("approved", { replica: true })).slice(0, limit)
 
   return NextResponse.json({
     contractors: contractors.map(toPublicContractor),

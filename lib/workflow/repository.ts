@@ -11,7 +11,7 @@
  * interfaces, so switching drivers changes nothing else.
  */
 
-import { query } from "@/lib/db"
+import { query, queryRead } from "@/lib/db"
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -97,7 +97,8 @@ export interface MeasurementRequest {
 
 export interface ContractorRepository {
   create(input: ContractorInput): Promise<Contractor>
-  listByStatus(status: ContractorStatus | "all"): Promise<Contractor[]>
+  /** Pass `replica: true` for public, read-only listings that may be served by the Aurora reader endpoint. */
+  listByStatus(status: ContractorStatus | "all", opts?: { replica?: boolean }): Promise<Contractor[]>
   getById(id: string): Promise<Contractor | undefined>
   setStatus(id: string, status: ContractorStatus): Promise<Contractor>
   setVerification(id: string, verification: Partial<ContractorVerification>): Promise<Contractor>
@@ -385,11 +386,12 @@ export class DbContractorRepository implements ContractorRepository {
     return mapContractor(rows[0])
   }
 
-  async listByStatus(status: ContractorStatus | "all"): Promise<Contractor[]> {
+  async listByStatus(status: ContractorStatus | "all", opts?: { replica?: boolean }): Promise<Contractor[]> {
+    const run = opts?.replica ? queryRead : query
     const { rows } =
       status === "all"
-        ? await query<ContractorRow>(`SELECT * FROM contractors ORDER BY created_at DESC`)
-        : await query<ContractorRow>(
+        ? await run<ContractorRow>(`SELECT * FROM contractors ORDER BY created_at DESC`)
+        : await run<ContractorRow>(
             `SELECT * FROM contractors WHERE status = $1 ORDER BY created_at DESC`,
             [status],
           )
@@ -397,7 +399,7 @@ export class DbContractorRepository implements ContractorRepository {
   }
 
   async getById(id: string): Promise<Contractor | undefined> {
-    const { rows } = await query<ContractorRow>(`SELECT * FROM contractors WHERE id = $1`, [id])
+    const { rows } = await queryRead<ContractorRow>(`SELECT * FROM contractors WHERE id = $1`, [id])
     return rows[0] ? mapContractor(rows[0]) : undefined
   }
 
@@ -449,7 +451,7 @@ export class DbContractorRepository implements ContractorRepository {
     // Only approved contractors whose service area (FSA) is in the same metro
     // area (letter+digit). No broad fallback — an unserved area returns none.
     // Exact FSA matches are ranked first.
-    const { rows } = await query<ContractorRow>(
+    const { rows } = await queryRead<ContractorRow>(
       `SELECT * FROM contractors
        WHERE status = 'approved'
          AND UPPER(LEFT(postal_prefix, 2)) = $1
@@ -462,7 +464,7 @@ export class DbContractorRepository implements ContractorRepository {
 
   async findByIds(ids: string[]): Promise<Contractor[]> {
     if (ids.length === 0) return []
-    const { rows } = await query<ContractorRow>(
+    const { rows } = await queryRead<ContractorRow>(
       `SELECT * FROM contractors WHERE id = ANY($1::uuid[])`,
       [ids],
     )

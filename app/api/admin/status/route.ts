@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { isAuthenticated } from "@/lib/admin-auth"
-import { pingDatabase, query } from "@/lib/db"
+import { describeDatabaseTarget, pingDatabase, pingReader, query } from "@/lib/db"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -17,6 +17,7 @@ export async function GET() {
 
   // Only probe when a database is expected; memory mode is always "ok".
   const db = usingDatabase ? await pingDatabase() : { ok: true }
+  const reader = usingDatabase && db.ok ? await pingReader() : undefined
 
   let tables: Record<string, number | null> | undefined
   if (usingDatabase && db.ok) {
@@ -35,10 +36,10 @@ export async function GET() {
     driver,
     persistent: usingDatabase && db.ok,
     dbReachable: db.ok,
+    readerReachable: reader?.ok,
+    readerError: reader && !reader.ok ? reader.error : undefined,
     error: db.ok ? undefined : db.error,
-    awsAccountId: process.env.ROOFPITCH_NEW_AWS_ACCOUNT_ID,
-    awsRegion: process.env.ROOFPITCH_NEW_AWS_REGION,
-    clusterHost: process.env.ROOFPITCH_NEW_PGHOST,
+    target: describeDatabaseTarget(),
     tables,
     schemaReady: tables ? EXPECTED_TABLES.every((t) => tables[t] !== null) : false,
   })
