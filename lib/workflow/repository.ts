@@ -614,7 +614,9 @@ function withFallback<T extends object>(primary: T, fallback: T): T {
           "listByStatus", "getById", "findNearest", "findByIds",
           "findById", "findByJobId", "listRecent", "listInProgress",
         ])
-        const canUseFallback = readMethods.has(String(prop))
+        // Production must never show homeowners demo data: fail visibly instead.
+        const canUseFallback =
+          readMethods.has(String(prop)) && process.env.VERCEL_ENV !== "production"
         if (dbUnavailable && canUseFallback) {
           return (fallbackValue as (...a: unknown[]) => unknown).apply(fallback, args)
         }
