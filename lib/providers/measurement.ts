@@ -136,8 +136,13 @@ export class EagleViewProvider implements MeasurementProvider {
     const staticKey = process.env.EAGLEVIEW_API_KEY
     if (staticKey) return `Bearer ${staticKey}`
 
-    const clientId = process.env.EAGLEVIEW_CLIENT_ID
-    const clientSecret = process.env.EAGLEVIEW_CLIENT_SECRET
+    // The production host only accepts the production-approved client, so it has
+    // its own pair; the generic pair stays pointed at the sandbox for Preview.
+    const prodId = process.env.EAGLEVIEW_PROD_CLIENT_ID
+    const prodSecret = process.env.EAGLEVIEW_PROD_CLIENT_SECRET
+    const useProdPair = process.env.EAGLEVIEW_ENV === "production" && Boolean(prodId && prodSecret)
+    const clientId = useProdPair ? prodId : process.env.EAGLEVIEW_CLIENT_ID
+    const clientSecret = useProdPair ? prodSecret : process.env.EAGLEVIEW_CLIENT_SECRET
     if (!clientId || !clientSecret) {
       throw new Error(
         "EagleView is not configured. Set EAGLEVIEW_API_KEY, or EAGLEVIEW_CLIENT_ID + EAGLEVIEW_CLIENT_SECRET, or switch MEASUREMENT_PROVIDER=mock.",
