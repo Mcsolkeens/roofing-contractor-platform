@@ -148,9 +148,10 @@ class FallbackStorageProvider implements StorageProvider {
 }
 
 export function getStorageProvider(): StorageProvider {
-  // Default: follow the data driver. Aurora deployments persist PDFs in the DB;
-  // everything else uses the in-process memory store. STORAGE_PROVIDER overrides.
-  const fallback = (process.env.DATA_DRIVER ?? "memory") === "aurora" ? "db" : "memory"
+  // Default: follow the data driver, which defaults to Aurora (see lib/db.ts and
+  // lib/workflow/repository.ts). Only an explicit DATA_DRIVER=memory keeps PDFs in
+  // process memory. STORAGE_PROVIDER overrides.
+  const fallback = (process.env.DATA_DRIVER || "aurora").toLowerCase() === "memory" ? "memory" : "db"
   const name = process.env.STORAGE_PROVIDER ?? fallback
   switch (name) {
     case "s3":

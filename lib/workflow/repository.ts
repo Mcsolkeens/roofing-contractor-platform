@@ -586,6 +586,11 @@ export class DbMeasurementRequestRepository implements MeasurementRequestReposit
   }
 
   async remove(id: string): Promise<boolean> {
+    await query(
+      `DELETE FROM report_files
+       WHERE starts_with(key, 'reports/' || (SELECT job_id FROM measurement_requests WHERE id = $1) || '/')`,
+      [id],
+    )
     const { rows } = await query<{ id: string }>(
       `DELETE FROM measurement_requests WHERE id = $1 RETURNING id`,
       [id],
