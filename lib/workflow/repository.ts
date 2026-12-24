@@ -101,6 +101,7 @@ export interface ContractorRepository {
   getById(id: string): Promise<Contractor | undefined>
   setStatus(id: string, status: ContractorStatus): Promise<Contractor>
   setVerification(id: string, verification: Partial<ContractorVerification>): Promise<Contractor>
+  remove(id: string): Promise<boolean>
   findNearest(postalCode: string, limit: number): Promise<Contractor[]>
   findByIds(ids: string[]): Promise<Contractor[]>
 }
@@ -203,6 +204,13 @@ export class InMemoryContractorRepository implements ContractorRepository {
 
   async getById(id: string): Promise<Contractor | undefined> {
     return memContractors.find((c) => c.id === id)
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const index = memContractors.findIndex((c) => c.id === id)
+    if (index === -1) return false
+    memContractors.splice(index, 1)
+    return true
   }
 
   async setStatus(id: string, status: ContractorStatus): Promise<Contractor> {
@@ -386,6 +394,11 @@ export class DbContractorRepository implements ContractorRepository {
   async getById(id: string): Promise<Contractor | undefined> {
     const { rows } = await query<ContractorRow>(`SELECT * FROM contractors WHERE id = $1`, [id])
     return rows[0] ? mapContractor(rows[0]) : undefined
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const { rows } = await query<{ id: string }>(`DELETE FROM contractors WHERE id = $1 RETURNING id`, [id])
+    return rows.length > 0
   }
 
   async setStatus(id: string, status: ContractorStatus): Promise<Contractor> {
