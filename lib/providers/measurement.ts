@@ -191,13 +191,15 @@ export class EagleViewProvider implements MeasurementProvider {
     }
   }
 
-  // EagleView returns numeric status codes on a report. These map onto our
-  // simplified lifecycle. (3 = complete/available in the Measurement Orders API.)
+  // EagleView returns a numeric statusId plus a text status. Verified live:
+  // 2 = "In Process", 3 = "Pending - Need To ID" (still in progress), and the
+  // webhook docs define 5 = Completed. Only 5 / "Completed" is ready.
   private mapStatus(raw: unknown): MeasurementStatus {
-    const s = String(raw ?? "").toLowerCase()
-    if (["3", "complete", "completed", "ready", "available", "delivered"].includes(s)) return "ready"
-    if (["1", "2", "processing", "in_progress", "inprocess", "pending"].includes(s)) return "in_progress"
-    if (["failed", "error", "cancelled", "canceled", "rejected"].includes(s)) return "failed"
+    const s = String(raw ?? "").trim().toLowerCase()
+    if (["5", "complete", "completed", "ready", "available", "delivered"].includes(s)) return "ready"
+    if (["failed", "error", "cancelled", "canceled", "rejected", "closed"].includes(s)) return "failed"
+    if (["1", "2", "3", "4", "processing", "in_progress", "inprocess", "in process"].includes(s)) return "in_progress"
+    if (s.startsWith("pending")) return "in_progress"
     return "pending"
   }
 

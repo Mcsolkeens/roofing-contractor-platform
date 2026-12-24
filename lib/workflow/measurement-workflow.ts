@@ -132,6 +132,9 @@ export async function processMeasurementJob(jobId: string): Promise<ProcessJobRe
   const request = await requestRepo.findByJobId(jobId)
   if (!request) throw new Error(`No request found for job ${jobId}`)
 
+  // Already delivered (duplicate webhook, retry, or cron overlap): never re-send.
+  if (request.status === "contractors_notified") return { status: "ready", emailed: 0 }
+
   // 1. Is the report ready yet?
   const status = await measurement.getStatus(jobId)
   if (status.status !== "ready") {
@@ -161,6 +164,35 @@ export async function processMeasurementJob(jobId: string): Promise<ProcessJobRe
   // 5. Mark done. (Status name kept for compatibility; means "report delivered
   //    to RoofPitch and ready for internal follow-up".)
   await requestRepo.update(request.id, { status: "contractors_notified" })
+  return { status: "ready", emailed: 1 }
+}
+
+/**
+ * Called by the EagleView webhook when a report is completed. Reports we have a
+ * stored request for go through the normal delivery path. A completed report
+ * with no stored request (for example one ordered by hand) is still emailed to
+ * the admin so it is never lost.
+ */
+export async function handleReportCompleted(reportId: string): Promise<ProcessJobResult> {
+  const request = await getMeasurementRequestRepository().findByJobId(reportId)
+  if (request) return processMeasurementJob(reportId)
+
+  const measurement = getMeasurementProvider()
+  const status = await measurement.getStatus(reportId)
+  if (status.status !== "ready") return { status: status.status }
+
+  const report = await measurement.downloadReport(reportId)
+  const materials = await measurement.downloadMaterials(reportId)
+  await getEmailProvider().send({
+    to: adminEmail(),
+    subject: `EagleView report ready — report ${reportId}`,
+    html: `<p><strong>EagleView finished report ${reportId}.</strong></p>
+      <p>It is not linked to a stored homeowner request. The report and measurements are attached.</p>`,
+    attachments: [
+      { filename: report.filename, base64: report.base64, contentType: report.contentType },
+      { filename: materials.filename, base64: materials.base64, contentType: materials.contentType },
+    ],
+  })
   return { status: "ready", emailed: 1 }
 }
 
