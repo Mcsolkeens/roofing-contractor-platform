@@ -20,7 +20,11 @@ const requiredEnv = (name) => {
 }
 
 async function main() {
-  const driver = (process.env.DATA_DRIVER || "aurora").toLowerCase()
+  const explicitDriver = process.env.DATA_DRIVER?.toLowerCase()
+  const driver =
+    process.env.VERCEL_ENV !== "production" && process.env.DATABASE_URL && explicitDriver !== "memory"
+      ? "url"
+      : explicitDriver || "aurora"
   const useUrl = driver === "url" || driver === "local"
   if (!useUrl && !["aurora", "db", "postgres", "auto"].includes(driver)) {
     throw new Error(`Unsupported DATA_DRIVER: ${driver}`)

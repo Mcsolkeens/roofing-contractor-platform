@@ -19,6 +19,18 @@ function requiredEnv(name: string): string {
   return value
 }
 
+/**
+ * Production defaults to Aurora. Preview and Development use the plain-URL
+ * database (Neon) whenever a DATABASE_URL is present, so they never need the
+ * Aurora variables. DATA_DRIVER=memory still forces the in-memory store anywhere.
+ */
+export function resolveDataDriver(): string {
+  const explicit = process.env.DATA_DRIVER?.toLowerCase()
+  if (explicit === "memory") return "memory"
+  if (process.env.VERCEL_ENV !== "production" && process.env.DATABASE_URL) return "url"
+  return explicit || "aurora"
+}
+
 interface AuroraTarget {
   prefix: string
   accountId: string
@@ -81,6 +93,22 @@ export function resolveAuroraTarget(): AuroraTarget {
 /** Non-secret description of where this deployment connects, for the admin status page. */
 export function describeDatabaseTarget() {
   const environment = process.env.VERCEL_ENV || "development"
+  const driver = resolveDataDriver()
+  if (driver === "url" || driver === "local") {
+    try {
+      const host = new URL(requiredEnv("DATABASE_URL")).hostname
+      return {
+        environment,
+        configured: true as const,
+        accountId: null,
+        region: null,
+        writerEndpoint: host,
+        readerEndpoint: host,
+      }
+    } catch (err) {
+      return { environment, configured: false as const, error: (err as Error).message }
+    }
+  }
   try {
     const target = resolveAuroraTarget()
     return {
@@ -136,7 +164,7 @@ async function createAuroraPool(role: Role): Promise<Pool> {
 }
 
 async function createPool(role: Role): Promise<Pool> {
-  const driver = (process.env.DATA_DRIVER || "aurora").toLowerCase()
+  const driver = resolveDataDriver()
 
   if (driver === "url" || driver === "local") {
     return new Pool({

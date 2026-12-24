@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { isAuthenticated } from "@/lib/admin-auth"
-import { describeDatabaseTarget, pingDatabase, pingReader, query } from "@/lib/db"
+import { describeDatabaseTarget, pingDatabase, pingReader, query, resolveDataDriver } from "@/lib/db"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -12,7 +12,7 @@ export async function GET() {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 })
   }
 
-  const driver = (process.env.DATA_DRIVER || "aurora").toLowerCase()
+  const driver = resolveDataDriver()
   const usingDatabase = ["aurora", "db", "postgres", "auto", "url", "local"].includes(driver)
 
   // Only probe when a database is expected; memory mode is always "ok".

@@ -11,7 +11,7 @@
  * interfaces, so switching drivers changes nothing else.
  */
 
-import { query, queryRead } from "@/lib/db"
+import { query, queryRead, resolveDataDriver } from "@/lib/db"
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -615,7 +615,7 @@ export class DbMeasurementRequestRepository implements MeasurementRequestReposit
 /* ------------------------------------------------------------------ */
 
 function useAurora(): boolean {
-  const driver = (process.env.DATA_DRIVER || "aurora").toLowerCase()
+  const driver = resolveDataDriver()
   if (driver === "memory") return false
   if (driver === "url" || driver === "local") return Boolean(process.env.DATABASE_URL)
   if (driver === "aurora" || driver === "db" || driver === "postgres" || driver === "auto") return true
