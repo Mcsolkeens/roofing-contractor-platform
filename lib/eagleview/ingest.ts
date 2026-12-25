@@ -1,7 +1,7 @@
 import { EAGLEVIEW_STATUS_COMPLETED } from "@/lib/providers/eagleview-webhook"
+import { enqueueJob } from "@/lib/eagleview/queue"
 import {
   applyStatus,
-  enqueueJob,
   getOrderByRef,
   getOrderByReportId,
   linkReport,

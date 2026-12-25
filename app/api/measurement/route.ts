@@ -1,6 +1,6 @@
-import { after, NextResponse } from "next/server"
+import { NextResponse } from "next/server"
 import { startMeasurementRequest } from "@/lib/workflow/measurement-workflow"
-import { runJobs } from "@/lib/eagleview/worker"
+import { kickWorker } from "@/lib/eagleview/dispatch"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     // Start placing the EagleView order right away; the per-minute cron picks up
     // anything this does not finish.
     if (started.refId) {
-      after(() => runJobs({ budgetMs: 30_000 }).catch((err) => console.log("[api/measurement] worker:", err.message)))
+      kickWorker("api/measurement", 30_000)
     }
 
     // Deliberately do NOT return report/materials URLs. The roof report is an

@@ -1,20 +1,21 @@
 /**
  * Durable storage for downloaded EagleView reports.
  *
- * Amazon S3 is used when the S3 integration's variables are present
- * (AWS_S3_S3_BUCKET_NAME, AWS_S3_AWS_ROLE_ARN, AWS_S3_AWS_REGION); otherwise the
- * files go to the database (report_files) so local development still works.
+ * Amazon S3 is used when REPORT_S3_BUCKET and REPORT_S3_REGION are set (the
+ * Vercel integration's AWS_S3_* names also work); otherwise the files go to the
+ * database (report_files) so local development still works.
  * Set EAGLEVIEW_REPORT_STORAGE=db to force the database.
  *
- * S3 access uses Vercel OIDC federation, so there are no static AWS keys.
+ * There are no static AWS keys: see lib/aws/credentials.ts (Vercel OIDC, or the
+ * instance/Lambda role on AWS).
  * Files are never public: emails link to an authenticated app route, which hands
  * out a short-lived signed S3 URL.
  */
 
 import { createHash } from "node:crypto"
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3"
+import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
-import { awsCredentialsProvider } from "@vercel/functions/oidc"
+import { s3Client, s3Settings } from "@/lib/aws/s3"
 import { DbStorageProvider, readDbObject } from "@/lib/providers/storage"
 
 export interface StoredObjectInfo {
@@ -26,29 +27,9 @@ export interface StoredObjectInfo {
 
 const SIGNED_URL_TTL_SECONDS = 300
 
-function s3Settings() {
-  const bucket = process.env.AWS_S3_S3_BUCKET_NAME
-  const roleArn = process.env.AWS_S3_AWS_ROLE_ARN
-  const region = process.env.AWS_S3_AWS_REGION
-  return bucket && roleArn && region ? { bucket, roleArn, region } : null
-}
-
 export function reportStorageKind(): "s3" | "db" {
   if (process.env.EAGLEVIEW_REPORT_STORAGE === "db") return "db"
   return s3Settings() ? "s3" : "db"
-}
-
-let cachedClient: S3Client | null = null
-
-function s3Client(settings: NonNullable<ReturnType<typeof s3Settings>>): S3Client {
-  cachedClient ??= new S3Client({
-    region: settings.region,
-    credentials: awsCredentialsProvider({
-      roleArn: settings.roleArn,
-      clientConfig: { region: settings.region },
-    }),
-  })
-  return cachedClient
 }
 
 /** Upload (or overwrite) one report file. Safe to repeat: the same key is simply replaced. */

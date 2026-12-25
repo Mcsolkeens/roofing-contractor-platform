@@ -1,4 +1,4 @@
-import { after, NextResponse } from "next/server"
+import { NextResponse } from "next/server"
 import {
   EAGLEVIEW_STATUS_COMPLETED,
   verifyOrderStatusUpdate,
@@ -7,7 +7,7 @@ import {
 import { handleReportCompleted } from "@/lib/workflow/measurement-workflow"
 import { orderTrackingEnabled } from "@/lib/eagleview/orders"
 import { ingestStatusNotification } from "@/lib/eagleview/ingest"
-import { runJobs } from "@/lib/eagleview/worker"
+import { kickWorker, runInBackground } from "@/lib/eagleview/dispatch"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -46,16 +46,14 @@ export async function GET(request: Request) {
       if (update.statusId !== EAGLEVIEW_STATUS_COMPLETED) {
         return NextResponse.json({ received: true, action: "ignored", statusId: update.statusId })
       }
-      after(() => deliverWithRetry(update.reportId))
+      runInBackground("eagleview-webhook", () => deliverWithRetry(update.reportId))
       return NextResponse.json({ received: true, action: "delivering", reportId: update.reportId })
     }
 
     const result = await ingestStatusNotification({ ...update, source: "webhook" })
 
     // Start the queued download now instead of waiting for the next cron tick.
-    if (result.downloadQueued) {
-      after(() => runJobs({ budgetMs: 40_000 }).catch((err) => console.log("[eagleview-webhook] worker:", err.message)))
-    }
+    if (result.downloadQueued) kickWorker("eagleview-webhook", 40_000)
 
     return NextResponse.json({
       received: true,

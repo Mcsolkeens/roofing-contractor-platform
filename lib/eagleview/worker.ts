@@ -31,13 +31,11 @@ import { adminEmail, handleReportCompleted } from "@/lib/workflow/measurement-wo
 import { ingestStatusNotification } from "@/lib/eagleview/ingest"
 import { putReportObject, reportStorageKind } from "@/lib/eagleview/report-store"
 import { absoluteUrl } from "@/lib/eagleview/site-url"
+import { claimJobs, enqueueJob, finishJob, retryJob } from "@/lib/eagleview/queue"
 import {
   claimDownload,
-  claimJobs,
   claimNotification,
   claimSubmission,
-  enqueueJob,
-  finishJob,
   flagForReview,
   getOrderById,
   markAvailable,
@@ -49,7 +47,6 @@ import {
   releaseDownload,
   releaseNotification,
   releaseSubmission,
-  retryJob,
   saveReportFile,
   sweepOrders,
   type JobRow,
@@ -310,7 +307,7 @@ async function runJob(job: JobRow): Promise<void> {
     if (job.job_type === "submit_order") await submitOrderJob(job)
     else if (job.job_type === "poll_status") await pollStatusJob(job)
     else await downloadReportJob(job)
-    await finishJob(job.id)
+    await finishJob(job)
   } catch (err) {
     const message = (err as Error).message
     console.log(`[eagleview-worker] ${job.job_type} job ${job.id} failed:`, message)

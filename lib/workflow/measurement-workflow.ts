@@ -23,7 +23,8 @@ import { getMeasurementProvider, annotateMockJob } from "@/lib/providers/measure
 import { getEmailProvider } from "@/lib/providers/email"
 import { getStorageProvider } from "@/lib/providers/storage"
 import { resolveEagleViewProducts } from "@/lib/quote-scope"
-import { createOrder, enqueueJob, orderTrackingEnabled } from "@/lib/eagleview/orders"
+import { createOrder, orderTrackingEnabled } from "@/lib/eagleview/orders"
+import { enqueueJob } from "@/lib/eagleview/queue"
 import {
   getContractorRepository,
   getMeasurementRequestRepository,

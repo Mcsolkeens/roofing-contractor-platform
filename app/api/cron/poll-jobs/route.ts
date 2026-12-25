@@ -3,6 +3,7 @@ import { getMeasurementRequestRepository } from "@/lib/workflow/repository"
 import { processMeasurementJob } from "@/lib/workflow/measurement-workflow"
 import { orderTrackingEnabled, queueSummary } from "@/lib/eagleview/orders"
 import { runJobs } from "@/lib/eagleview/worker"
+import { isProductionEnv } from "@/lib/runtime-env"
 
 export const runtime = "nodejs"
 // Never cache — this must run fresh on every scheduled invocation.
@@ -20,12 +21,16 @@ export const maxDuration = 60
  * Without the order tables (DATA_DRIVER=memory) it falls back to the old
  * in-progress request poll.
  *
- * Auth: Vercel Cron automatically sends `Authorization: Bearer <CRON_SECRET>`.
+ * Scheduler-neutral: any scheduler can call this URL every minute (Vercel Cron,
+ * Amazon EventBridge Scheduler, cron on a server). It must send
+ * `Authorization: Bearer <WORKER_SECRET>`. Vercel Cron sends `CRON_SECRET` the
+ * same way, so CRON_SECRET is accepted when WORKER_SECRET is not set.
  */
 function authorized(request: Request): boolean {
-  const secret = process.env.CRON_SECRET
-  // If no secret is configured (e.g. local dev), allow it so you can test.
-  if (!secret) return true
+  const secret = process.env.WORKER_SECRET ?? process.env.CRON_SECRET
+  // No secret: only allow it outside production so local testing works. In
+  // production a missing secret rejects every call instead of opening the worker.
+  if (!secret) return !isProductionEnv()
   return request.headers.get("authorization") === `Bearer ${secret}`
 }
 

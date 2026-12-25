@@ -1,6 +1,6 @@
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3"
-import { awsCredentialsProvider } from "@vercel/functions/oidc"
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3"
 import { randomUUID } from "node:crypto"
+import { s3Client, s3Settings, type S3Settings } from "@/lib/aws/s3"
 
 const MAX_LOGO_BYTES = 1_000_000
 const MIME_EXTENSIONS = {
@@ -18,30 +18,20 @@ export class InvalidContractorLogoError extends Error {
   }
 }
 
-let s3Client: S3Client | undefined
-
-function requiredEnv(name: string): string {
-  const value = process.env[name]
-  if (!value) throw new Error(`Missing required environment variable: ${name}`)
-  return value
+function requiredSettings(): S3Settings {
+  const settings = s3Settings()
+  if (!settings) {
+    throw new Error("S3 is not configured: set REPORT_S3_BUCKET and REPORT_S3_REGION (and REPORT_S3_ROLE_ARN on Vercel)")
+  }
+  return settings
 }
 
 function getS3Client(): S3Client {
-  if (!s3Client) {
-    const region = requiredEnv("AWS_S3_AWS_REGION")
-    s3Client = new S3Client({
-      region,
-      credentials: awsCredentialsProvider({
-        roleArn: requiredEnv("AWS_S3_AWS_ROLE_ARN"),
-        clientConfig: { region },
-      }),
-    })
-  }
-  return s3Client
+  return s3Client(requiredSettings())
 }
 
 function bucketName(): string {
-  return requiredEnv("AWS_S3_S3_BUCKET_NAME")
+  return requiredSettings().bucket
 }
 
 function parseLogo(dataUrl: string): { bytes: Buffer; contentType: LogoContentType } {

@@ -5,7 +5,15 @@ import path from "node:path"
 import { rootCertificates } from "node:tls"
 import pg from "pg"
 import { Signer } from "@aws-sdk/rds-signer"
-import { awsCredentialsProvider } from "@vercel/functions/oidc"
+
+// Vercel OIDC is used only when running on Vercel (or when forced). Anywhere
+// else the AWS SDK default credential chain applies (instance profile, SSO, etc.).
+const useVercelOidc = () => {
+  const mode = process.env.AWS_CREDENTIALS_MODE
+  if (mode === "vercel-oidc") return true
+  if (mode === "default") return false
+  return Boolean(process.env.VERCEL || process.env.VERCEL_OIDC_TOKEN)
+}
 
 const file = process.argv[2]
 if (!file) {
@@ -22,7 +30,7 @@ const requiredEnv = (name) => {
 async function main() {
   const explicitDriver = process.env.DATA_DRIVER?.toLowerCase()
   const driver =
-    process.env.VERCEL_ENV !== "production" && process.env.DATABASE_URL && explicitDriver !== "memory"
+    (process.env.APP_ENV ?? process.env.VERCEL_ENV) !== "production" && process.env.DATABASE_URL && explicitDriver !== "memory"
       ? "url"
       : explicitDriver || "aurora"
   const useUrl = driver === "url" || driver === "local"
@@ -58,8 +66,13 @@ async function main() {
     }
     const user = process.env.ROOFPITCH_NEW_PGUSER || "postgres"
     const database = process.env.ROOFPITCH_NEW_PGDATABASE || "postgres"
+    let credentials
+    if (useVercelOidc()) {
+      const { awsCredentialsProvider } = await import("@vercel/functions/oidc")
+      credentials = awsCredentialsProvider({ roleArn, clientConfig: { region } })
+    }
     const signer = new Signer({
-      credentials: awsCredentialsProvider({ roleArn, clientConfig: { region } }),
+      credentials,
       region,
       hostname: host,
       username: user,

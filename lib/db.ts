@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { rootCertificates } from "node:tls"
 import { Pool, type PoolClient } from "pg"
+import { attachPoolToRuntime, awsCredentials } from "@/lib/aws/credentials"
+import { appEnvironment, isProductionEnv } from "@/lib/runtime-env"
 
 /**
  * Production talks to the dedicated Aurora cluster (ROOFPITCH_NEW_* variables).
@@ -10,7 +12,7 @@ import { Pool, type PoolClient } from "pg"
  * touch production data even if both sets exist in the project.
  */
 function envPrefix(): string {
-  return process.env.VERCEL_ENV === "production" ? "ROOFPITCH_NEW_" : "ROOFPITCH_PREVIEW_"
+  return isProductionEnv() ? "ROOFPITCH_NEW_" : "ROOFPITCH_PREVIEW_"
 }
 
 function requiredEnv(name: string): string {
@@ -27,7 +29,7 @@ function requiredEnv(name: string): string {
 export function resolveDataDriver(): string {
   const explicit = process.env.DATA_DRIVER?.toLowerCase()
   if (explicit === "memory") return "memory"
-  if (process.env.VERCEL_ENV !== "production" && process.env.DATABASE_URL) return "url"
+  if (!isProductionEnv() && process.env.DATABASE_URL) return "url"
   return explicit || "aurora"
 }
 
@@ -92,7 +94,7 @@ export function resolveAuroraTarget(): AuroraTarget {
 
 /** Non-secret description of where this deployment connects, for the admin status page. */
 export function describeDatabaseTarget() {
-  const environment = process.env.VERCEL_ENV || "development"
+  const environment = appEnvironment()
   const driver = resolveDataDriver()
   if (driver === "url" || driver === "local") {
     try {
@@ -133,14 +135,9 @@ async function createAuroraPool(role: Role): Promise<Pool> {
   const host = role === "reader" ? target.readerHost : target.writerHost
 
   const { Signer } = await import("@aws-sdk/rds-signer")
-  const { awsCredentialsProvider } = await import("@vercel/functions/oidc")
-  const { attachDatabasePool } = await import("@vercel/functions")
 
   const signer = new Signer({
-    credentials: awsCredentialsProvider({
-      roleArn: target.roleArn,
-      clientConfig: { region: target.region },
-    }),
+    credentials: awsCredentials({ roleArn: target.roleArn, region: target.region }),
     region: target.region,
     hostname: host,
     username: target.user,
@@ -159,7 +156,7 @@ async function createAuroraPool(role: Role): Promise<Pool> {
     },
     max: 20,
   })
-  attachDatabasePool(pool)
+  await attachPoolToRuntime(pool)
   return pool
 }
 

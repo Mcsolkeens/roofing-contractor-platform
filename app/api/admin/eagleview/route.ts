@@ -7,8 +7,8 @@ import {
   orderTrackingEnabled,
   queueSummary,
   resetForResubmit,
-  enqueueJob,
 } from "@/lib/eagleview/orders"
+import { enqueueJob } from "@/lib/eagleview/queue"
 import { reportStorageKind } from "@/lib/eagleview/report-store"
 import { getWebhookUrl } from "@/lib/eagleview/site-url"
 import { runJobs } from "@/lib/eagleview/worker"

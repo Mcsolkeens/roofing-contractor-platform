@@ -4,27 +4,31 @@ export const WEBHOOK_PLACEHOLDER_ORIGIN = "https://YOUR-DOMAIN.com"
 export const WEBHOOK_PATH = "/api/webhooks/eagleview/OrderStatusUpdate"
 
 /**
- * The public origin of this deployment, without a trailing slash.
- * Order of preference: an explicit NEXT_PUBLIC_SITE_URL (your custom domain),
- * then Vercel's production domain, then the current deployment URL.
- * Returns null when running locally with none of these set.
+ * The public origin of this deployment, without a trailing slash. It is only ever
+ * read from configuration you set on purpose, in this order:
+ *   APP_BASE_URL, then NEXT_PUBLIC_SITE_URL.
+ * No hosting-provider URL (such as a *.vercel.app deployment address) is used as
+ * a fallback, so a throwaway preview URL can never be shown as, or registered as,
+ * the EagleView callback. Returns null when neither is set.
  */
 export function getPublicOrigin(): string | null {
-  const explicit = process.env.NEXT_PUBLIC_SITE_URL?.trim()
-  if (explicit) return explicit.replace(/\/+$/, "")
-  const production = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim()
-  if (production) return `https://${production}`
-  const deployment = process.env.VERCEL_URL?.trim()
-  if (deployment) return `https://${deployment}`
-  return null
+  const configured = (process.env.APP_BASE_URL ?? process.env.NEXT_PUBLIC_SITE_URL)?.trim()
+  return configured ? configured.replace(/\/+$/, "") : null
 }
 
-/** The URL to register in the EagleView developer portal. */
-export function getWebhookUrl(): { url: string; isPlaceholder: boolean } {
+/**
+ * The URL to register in the EagleView developer portal. EAGLEVIEW_WEBHOOK_URL
+ * overrides everything (use it when the callback lives behind a different host or
+ * path than the site, such as an API Gateway address). Nothing in the app ever
+ * registers this URL with EagleView automatically.
+ */
+export function getWebhookUrl(): { url: string; isPlaceholder: boolean; source: string } {
+  const override = process.env.EAGLEVIEW_WEBHOOK_URL?.trim()
+  if (override) return { url: override, isPlaceholder: false, source: "EAGLEVIEW_WEBHOOK_URL" }
   const origin = getPublicOrigin()
   return origin
-    ? { url: `${origin}${WEBHOOK_PATH}`, isPlaceholder: false }
-    : { url: `${WEBHOOK_PLACEHOLDER_ORIGIN}${WEBHOOK_PATH}`, isPlaceholder: true }
+    ? { url: `${origin}${WEBHOOK_PATH}`, isPlaceholder: false, source: "APP_BASE_URL / NEXT_PUBLIC_SITE_URL" }
+    : { url: `${WEBHOOK_PLACEHOLDER_ORIGIN}${WEBHOOK_PATH}`, isPlaceholder: true, source: "placeholder" }
 }
 
 /** Absolute link for emails; falls back to a relative path when no origin is known. */

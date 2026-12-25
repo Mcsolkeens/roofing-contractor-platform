@@ -12,6 +12,7 @@
  */
 
 import { query, queryRead, resolveDataDriver } from "@/lib/db"
+import { isProductionEnv } from "@/lib/runtime-env"
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -649,7 +650,7 @@ function withFallback<T extends object>(primary: T, fallback: T): T {
         ])
         // Production must never show homeowners demo data: fail visibly instead.
         const canUseFallback =
-          readMethods.has(String(prop)) && process.env.VERCEL_ENV !== "production"
+          readMethods.has(String(prop)) && !isProductionEnv()
         if (dbUnavailable && canUseFallback) {
           return (fallbackValue as (...a: unknown[]) => unknown).apply(fallback, args)
         }
