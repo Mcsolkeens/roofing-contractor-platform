@@ -49,7 +49,9 @@ export function toPublicContractor(contractor: Contractor): PublicContractor {
     roofTypes: readStringList(onboarding.roofTypes),
     description: contractor.description ?? "",
     yearEstablished: contractor.yearEstablished ?? null,
-    logoUrl: contractor.logoUrl ?? null,
+    logoUrl: contractor.logoKey
+      ? `/api/contractors/${encodeURIComponent(contractor.id)}/logo`
+      : contractor.logoUrl ?? null,
     website: sanitizeWebsite(contractor.website),
     properties: readStringList(onboarding.properties),
     availability: typeof onboarding.availability === "string" ? onboarding.availability : "",

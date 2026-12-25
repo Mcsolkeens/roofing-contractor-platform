@@ -11,7 +11,8 @@
  * interfaces, so switching drivers changes nothing else.
  */
 
-import { query } from "@/lib/db"
+import { query, queryRead, resolveDataDriver } from "@/lib/db"
+import { isProductionEnv } from "@/lib/runtime-env"
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -32,8 +33,10 @@ export interface Contractor {
   description?: string
   /** Year the company was established, e.g. 2008. */
   yearEstablished?: number
-  /** Company logo as a data URL (uploaded on the application form). */
+  /** Legacy logo URL retained for profiles created before S3 storage. */
   logoUrl?: string
+  /** Private S3 object key for the company logo. */
+  logoKey?: string
   website?: string
   onboarding?: Record<string, unknown>
   verifiedBusiness: boolean
@@ -61,6 +64,7 @@ export interface ContractorInput {
   description?: string
   yearEstablished?: number
   logoUrl?: string
+  logoKey?: string
   website?: string
   onboarding?: Record<string, unknown>
 }
@@ -94,10 +98,12 @@ export interface MeasurementRequest {
 
 export interface ContractorRepository {
   create(input: ContractorInput): Promise<Contractor>
-  listByStatus(status: ContractorStatus | "all"): Promise<Contractor[]>
+  /** Pass `replica: true` for public, read-only listings that may be served by the Aurora reader endpoint. */
+  listByStatus(status: ContractorStatus | "all", opts?: { replica?: boolean }): Promise<Contractor[]>
   getById(id: string): Promise<Contractor | undefined>
   setStatus(id: string, status: ContractorStatus): Promise<Contractor>
   setVerification(id: string, verification: Partial<ContractorVerification>): Promise<Contractor>
+  remove(id: string): Promise<boolean>
   findNearest(postalCode: string, limit: number): Promise<Contractor[]>
   findByIds(ids: string[]): Promise<Contractor[]>
 }
@@ -111,6 +117,7 @@ export interface MeasurementRequestRepository {
   findById(id: string): Promise<MeasurementRequest | undefined>
   findByJobId(jobId: string): Promise<MeasurementRequest | undefined>
   listRecent(limit: number): Promise<MeasurementRequest[]>
+  remove(id: string): Promise<boolean>
   /** Requests whose measurement was ordered but is not yet finished. */
   listInProgress(): Promise<MeasurementRequest[]>
 }
@@ -202,6 +209,13 @@ export class InMemoryContractorRepository implements ContractorRepository {
     return memContractors.find((c) => c.id === id)
   }
 
+  async remove(id: string): Promise<boolean> {
+    const index = memContractors.findIndex((c) => c.id === id)
+    if (index === -1) return false
+    memContractors.splice(index, 1)
+    return true
+  }
+
   async setStatus(id: string, status: ContractorStatus): Promise<Contractor> {
     const c = memContractors.find((x) => x.id === id)
     if (!c) throw new Error(`Contractor ${id} not found`)
@@ -280,6 +294,10 @@ export class InMemoryMeasurementRequestRepository implements MeasurementRequestR
       .slice(0, limit)
   }
 
+  async remove(id: string): Promise<boolean> {
+    return memRequests.delete(id)
+  }
+
   async listInProgress(): Promise<MeasurementRequest[]> {
     return Array.from(memRequests.values()).filter(
       (r) => r.status === "measurement_ordered" && Boolean(r.jobId),
@@ -303,6 +321,7 @@ interface ContractorRow {
   description: string | null
   year_established: number | null
   logo_url: string | null
+  logo_key: string | null
   website: string | null
   onboarding: Record<string, unknown> | null
   verified_business: boolean
@@ -329,6 +348,7 @@ function mapContractor(r: ContractorRow): Contractor {
     description: r.description ?? undefined,
     yearEstablished: r.year_established ?? undefined,
     logoUrl: r.logo_url ?? undefined,
+    logoKey: r.logo_key ?? undefined,
     website: r.website ?? undefined,
     onboarding: r.onboarding ?? {},
     verifiedBusiness: r.verified_business ?? false,
@@ -346,8 +366,8 @@ export class DbContractorRepository implements ContractorRepository {
     const { rows } = await query<ContractorRow>(
       `INSERT INTO contractors (
          company, contact_name, email, phone, service_area, postal_prefix, specialties,
-         description, year_established, logo_url, website, onboarding
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+         description, year_established, logo_url, logo_key, website, onboarding
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
       [
         input.company,
         input.contactName,
@@ -359,6 +379,7 @@ export class DbContractorRepository implements ContractorRepository {
         input.description ?? null,
         input.yearEstablished ?? null,
         input.logoUrl ?? null,
+        input.logoKey ?? null,
         input.website ?? null,
         JSON.stringify(input.onboarding ?? {}),
       ],
@@ -366,11 +387,12 @@ export class DbContractorRepository implements ContractorRepository {
     return mapContractor(rows[0])
   }
 
-  async listByStatus(status: ContractorStatus | "all"): Promise<Contractor[]> {
+  async listByStatus(status: ContractorStatus | "all", opts?: { replica?: boolean }): Promise<Contractor[]> {
+    const run = opts?.replica ? queryRead : query
     const { rows } =
       status === "all"
-        ? await query<ContractorRow>(`SELECT * FROM contractors ORDER BY created_at DESC`)
-        : await query<ContractorRow>(
+        ? await run<ContractorRow>(`SELECT * FROM contractors ORDER BY created_at DESC`)
+        : await run<ContractorRow>(
             `SELECT * FROM contractors WHERE status = $1 ORDER BY created_at DESC`,
             [status],
           )
@@ -378,8 +400,13 @@ export class DbContractorRepository implements ContractorRepository {
   }
 
   async getById(id: string): Promise<Contractor | undefined> {
-    const { rows } = await query<ContractorRow>(`SELECT * FROM contractors WHERE id = $1`, [id])
+    const { rows } = await queryRead<ContractorRow>(`SELECT * FROM contractors WHERE id = $1`, [id])
     return rows[0] ? mapContractor(rows[0]) : undefined
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const { rows } = await query<{ id: string }>(`DELETE FROM contractors WHERE id = $1 RETURNING id`, [id])
+    return rows.length > 0
   }
 
   async setStatus(id: string, status: ContractorStatus): Promise<Contractor> {
@@ -425,7 +452,7 @@ export class DbContractorRepository implements ContractorRepository {
     // Only approved contractors whose service area (FSA) is in the same metro
     // area (letter+digit). No broad fallback — an unserved area returns none.
     // Exact FSA matches are ranked first.
-    const { rows } = await query<ContractorRow>(
+    const { rows } = await queryRead<ContractorRow>(
       `SELECT * FROM contractors
        WHERE status = 'approved'
          AND UPPER(LEFT(postal_prefix, 2)) = $1
@@ -438,7 +465,7 @@ export class DbContractorRepository implements ContractorRepository {
 
   async findByIds(ids: string[]): Promise<Contractor[]> {
     if (ids.length === 0) return []
-    const { rows } = await query<ContractorRow>(
+    const { rows } = await queryRead<ContractorRow>(
       `SELECT * FROM contractors WHERE id = ANY($1::uuid[])`,
       [ids],
     )
@@ -561,6 +588,19 @@ export class DbMeasurementRequestRepository implements MeasurementRequestReposit
     return Promise.all(rows.map(mapRequest))
   }
 
+  async remove(id: string): Promise<boolean> {
+    await query(
+      `DELETE FROM report_files
+       WHERE starts_with(key, 'reports/' || (SELECT job_id FROM measurement_requests WHERE id = $1) || '/')`,
+      [id],
+    )
+    const { rows } = await query<{ id: string }>(
+      `DELETE FROM measurement_requests WHERE id = $1 RETURNING id`,
+      [id],
+    )
+    return rows.length > 0
+  }
+
   async listInProgress(): Promise<MeasurementRequest[]> {
     const { rows } = await query<RequestRow>(
       `SELECT * FROM measurement_requests
@@ -575,16 +615,12 @@ export class DbMeasurementRequestRepository implements MeasurementRequestReposit
 /* Factories                                                           */
 /* ------------------------------------------------------------------ */
 
-function useAurora(): boolean {
-  const driver = (process.env.DATA_DRIVER || "").toLowerCase()
-  if (driver === "aurora" || driver === "db" || driver === "postgres") return true
+export function useAurora(): boolean {
+  const driver = resolveDataDriver()
   if (driver === "memory") return false
-  // Auto mode: only talk to a database when an explicit connection string is set.
-  // We deliberately do NOT switch to Aurora just because PGHOST exists (the
-  // Aurora integration always injects PGHOST), because Aurora IAM auth cannot
-  // complete inside the v0 preview sandbox and would 500 every DB call. To use
-  // Aurora in the cloud, set DATA_DRIVER=aurora on the Vercel project.
-  return Boolean(process.env.DATABASE_URL)
+  if (driver === "url" || driver === "local") return Boolean(process.env.DATABASE_URL)
+  if (driver === "aurora" || driver === "db" || driver === "postgres" || driver === "auto") return true
+  throw new Error(`Unsupported DATA_DRIVER: ${driver}`)
 }
 
 /**
@@ -597,9 +633,9 @@ function useAurora(): boolean {
 let dbUnavailable = false
 
 /**
- * Wraps a database repository so any failing async method transparently falls
- * back to an in-memory implementation. Keeps production functional while the
- * Aurora connection is being provisioned.
+ * Read methods may fall back to seeded in-memory data while Aurora is being
+ * provisioned. Writes always fail visibly so the app never claims data was saved
+ * when it only exists in a process-local map.
  */
 function withFallback<T extends object>(primary: T, fallback: T): T {
   return new Proxy(primary, {
@@ -608,15 +644,23 @@ function withFallback<T extends object>(primary: T, fallback: T): T {
       if (typeof primaryValue !== "function") return primaryValue
       const fallbackValue = Reflect.get(fallback, prop, fallback)
       return async (...args: unknown[]) => {
-        if (dbUnavailable) {
+        const readMethods = new Set([
+          "listByStatus", "getById", "findNearest", "findByIds",
+          "findById", "findByJobId", "listRecent", "listInProgress",
+        ])
+        // Production must never show homeowners demo data: fail visibly instead.
+        const canUseFallback =
+          readMethods.has(String(prop)) && !isProductionEnv()
+        if (dbUnavailable && canUseFallback) {
           return (fallbackValue as (...a: unknown[]) => unknown).apply(fallback, args)
         }
         try {
           return await (primaryValue as (...a: unknown[]) => Promise<unknown>).apply(target, args)
         } catch (err) {
           dbUnavailable = true
+          if (!canUseFallback) throw err
           console.log(
-            `[v0] Database unavailable (${String(prop)}): ${(err as Error).message}. Falling back to in-memory store.`,
+            `[v0] Database unavailable (${String(prop)}): ${(err as Error).message}. Falling back to in-memory reads.`,
           )
           return (fallbackValue as (...a: unknown[]) => unknown).apply(fallback, args)
         }

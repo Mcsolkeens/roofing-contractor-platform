@@ -6,6 +6,9 @@ const nextConfig = {
   images: {
     unoptimized: true,
   },
+  outputFileTracingIncludes: {
+    "/*": ["./certs/rds-global-bundle.pem"],
+  },
 }
 
 export default nextConfig

@@ -1,25 +1,46 @@
 import { NextResponse } from "next/server"
 import { isAuthenticated } from "@/lib/admin-auth"
-import { pingDatabase } from "@/lib/db"
+import { describeDatabaseTarget, pingDatabase, pingReader, query, resolveDataDriver } from "@/lib/db"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
+
+const EXPECTED_TABLES = ["contractors", "measurement_requests", "request_contractors", "report_files"]
 
 export async function GET() {
   if (!(await isAuthenticated())) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 })
   }
 
-  const driver = (process.env.DATA_DRIVER || "auto").toLowerCase()
-  const usingAurora = driver === "aurora" || driver === "db" || driver === "postgres"
+  const driver = resolveDataDriver()
+  const usingDatabase = ["aurora", "db", "postgres", "auto", "url", "local"].includes(driver)
 
   // Only probe when a database is expected; memory mode is always "ok".
-  const db = usingAurora ? await pingDatabase() : { ok: true }
+  const db = usingDatabase ? await pingDatabase() : { ok: true }
+  const reader = usingDatabase && db.ok ? await pingReader() : undefined
+
+  let tables: Record<string, number | null> | undefined
+  if (usingDatabase && db.ok) {
+    tables = {}
+    for (const table of EXPECTED_TABLES) {
+      try {
+        const { rows } = await query<{ count: string }>(`SELECT count(*)::text AS count FROM ${table}`)
+        tables[table] = Number(rows[0]?.count ?? 0)
+      } catch {
+        tables[table] = null
+      }
+    }
+  }
 
   return NextResponse.json({
     driver,
-    persistent: usingAurora && db.ok,
+    persistent: usingDatabase && db.ok,
     dbReachable: db.ok,
+    readerReachable: reader?.ok,
+    readerError: reader && !reader.ok ? reader.error : undefined,
     error: db.ok ? undefined : db.error,
+    target: describeDatabaseTarget(),
+    tables,
+    schemaReady: tables ? EXPECTED_TABLES.every((t) => tables[t] !== null) : false,
   })
 }

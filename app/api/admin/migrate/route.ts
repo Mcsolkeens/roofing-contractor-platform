@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { isAuthenticated } from "@/lib/admin-auth"
 import { query } from "@/lib/db"
 import { SCHEMA_SQL, SEED_SQL } from "@/lib/migrate-sql"
 
@@ -11,16 +12,17 @@ export const maxDuration = 60
  *
  *   curl -X POST /api/admin/migrate -H "x-migrate-token: <token>"
  *
- * Pass ?seed=false to run the schema only (skip demo contractors).
+ * Pass ?seed=true to also add demo contractors.
  */
 export async function POST(req: Request) {
-  const token = process.env.MIGRATE_TOKEN ?? "dev-migrate"
-  if (req.headers.get("x-migrate-token") !== token) {
+  const token = process.env.MIGRATE_TOKEN
+  const tokenOk = Boolean(token) && req.headers.get("x-migrate-token") === token
+  if (!tokenOk && !(await isAuthenticated())) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 })
   }
 
   const url = new URL(req.url)
-  const withSeed = url.searchParams.get("seed") !== "false"
+  const withSeed = url.searchParams.get("seed") === "true"
   const ran: string[] = []
 
   try {

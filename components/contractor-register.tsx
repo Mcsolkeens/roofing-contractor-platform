@@ -47,7 +47,7 @@ export function ContractorRegister() {
         company: values.business, contactName: values.contact, email: values.email, phone: values.phone,
         serviceArea: values.city, postalCode: values.postalCode, specialties: getList("services").map((s) => s.toLowerCase()),
         description: values.description, yearEstablished: values.yearEstablished ? Number(values.yearEstablished) : undefined,
-        logoUrl: logo ?? undefined, onboarding: values,
+        logoDataUrl: logo ?? undefined, onboarding: values,
       }),
     })
     setLoading(false)
