@@ -22,6 +22,8 @@
 import { getMeasurementProvider, annotateMockJob } from "@/lib/providers/measurement"
 import { getEmailProvider } from "@/lib/providers/email"
 import { getStorageProvider } from "@/lib/providers/storage"
+import { resolveEagleViewProducts } from "@/lib/quote-scope"
+import { createOrder, enqueueJob, orderTrackingEnabled } from "@/lib/eagleview/orders"
 import {
   getContractorRepository,
   getMeasurementRequestRepository,
@@ -46,6 +48,8 @@ export interface StartRequestInput {
 export interface StartRequestResult {
   requestId: string
   jobId: string
+  /** RoofPitch order reference ("RP-..."), shown on the homeowner confirmation. Set when orders are tracked. */
+  refId?: string
   matchedContractors: { id: string; name: string }[]
 }
 
@@ -69,7 +73,39 @@ export async function startMeasurementRequest(input: StartRequestInput): Promise
       ? await contractorRepo.findByIds(input.contractorIds)
       : await contractorRepo.findNearest(input.postalCode, 4)
 
-  // 3. Order the measurement (provider-agnostic). Pass structured parts so the
+  // 3a. Durable path: record the order with our own reference ID and queue the
+  //     EagleView call. The homeowner gets their confirmation immediately; a
+  //     background worker places the order, and webhooks / polling finish it.
+  if (orderTrackingEnabled()) {
+    const { primaryProductId, addOnProductIds } = resolveEagleViewProducts(input.scopes)
+    const order = await createOrder({
+      requestId: request.id,
+      provider: measurement.name,
+      scopes: input.scopes ?? [],
+      address: {
+        display: input.address,
+        structured: { address: input.address, city: "", state: "", zip: input.postalCode },
+      },
+      primaryProductId,
+      deliveryProductId: Number(process.env.EAGLEVIEW_DELIVERY_PRODUCT_ID ?? 8),
+      addOnProductIds,
+    })
+    await requestRepo.setMatches(
+      request.id,
+      contractors.map((c) => c.id),
+    )
+    await requestRepo.update(request.id, { provider: measurement.name, status: "measurement_ordered" })
+    await enqueueJob({ type: "submit_order", orderId: order.id, dedupeKey: `submit:${order.id}`, maxAttempts: 5 })
+
+    return {
+      requestId: request.id,
+      jobId: "",
+      refId: order.ref_id,
+      matchedContractors: contractors.map((c) => ({ id: c.id, name: c.company })),
+    }
+  }
+
+  // 3b. Legacy path (no database): order inline. Pass structured parts so the
   //    provider (and the mock PDF) can use the postal code.
   const job = await measurement.createJob(
     input.address,

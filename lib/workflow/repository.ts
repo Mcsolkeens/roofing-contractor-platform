@@ -614,7 +614,7 @@ export class DbMeasurementRequestRepository implements MeasurementRequestReposit
 /* Factories                                                           */
 /* ------------------------------------------------------------------ */
 
-function useAurora(): boolean {
+export function useAurora(): boolean {
   const driver = resolveDataDriver()
   if (driver === "memory") return false
   if (driver === "url" || driver === "local") return Boolean(process.env.DATABASE_URL)

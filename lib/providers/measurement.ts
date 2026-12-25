@@ -18,6 +18,8 @@ export interface MeasurementJob {
   status: MeasurementStatus
   address: string
   createdAt: string
+  /** Provider's own order id (EagleView OrderId), when it has one separate from the report id. */
+  orderId?: string
 }
 
 export interface MeasurementJobStatus {
@@ -51,10 +53,17 @@ export interface CreateJobOptions {
    * PrimaryProductId + AddOnProductIds by lib/quote-scope.
    */
   scopes?: string[]
+  /**
+   * Our own unique reference for this order. Sent to EagleView as the report's
+   * ReferenceID and echoed back on status webhooks as `RefId`.
+   */
+  refId?: string
 }
 
 export interface MeasurementProvider {
   readonly name: string
+  /** Numeric status codes (EagleView StatusId / SubStatusId). Optional: only real providers have them. */
+  getReportStatusCodes?(jobId: string): Promise<{ statusId: number; subStatusId: number }>
   createJob(
     address: string,
     structured?: EagleViewAddress,
@@ -268,6 +277,8 @@ export class EagleViewProvider implements MeasurementProvider {
           DeliveryProductId: deliveryProductId,
           MeasurementInstructionType: measurementInstructionType,
           ChangesInLast4Years: false,
+          // Our RoofPitch reference; EagleView echoes it back as RefId on webhooks.
+          ...(options?.refId ? { ReferenceId: options.refId } : {}),
           // Must be `AddOnProductIds` (an int array). `AddOnProducts` is silently
           // IGNORED by EagleView — the quote comes back at the base price with
           // AddOnProductPriceQuotes: null, so the add-on would never be ordered.
@@ -306,7 +317,21 @@ export class EagleViewProvider implements MeasurementProvider {
       status: "in_progress",
       address,
       createdAt: new Date().toISOString(),
+      orderId: data.OrderId != null ? String(data.OrderId) : undefined,
     }
+  }
+
+  /** Raw EagleView status codes for a report (GetReport). Used by the polling fallback. */
+  async getReportStatusCodes(jobId: string): Promise<{ statusId: number; subStatusId: number }> {
+    const data = firstOf(await this.getReportDetails(jobId))
+    const statusId = Number(data.StatusId ?? data.statusId)
+    const subStatusId = Number(data.SubStatusId ?? data.subStatusId)
+    if (Number.isInteger(statusId)) {
+      return { statusId, subStatusId: Number.isInteger(subStatusId) ? subStatusId : 0 }
+    }
+    // No numeric code in the payload: fall back to the text status mapping.
+    const status = await this.getStatus(jobId)
+    return { statusId: status.status === "ready" ? 5 : 2, subStatusId: 0 }
   }
 
   /** Report status. Maps to EagleView `GET /v3/Report/GetReport?reportId=`. */
