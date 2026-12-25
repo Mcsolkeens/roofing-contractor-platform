@@ -58,12 +58,15 @@ export async function ingestStatusNotification(n: StatusNotification): Promise<I
   const updated = order ? await applyStatus(order.id, n.statusId, n.subStatusId) : undefined
 
   let downloadQueued = false
-  if (n.statusId === EAGLEVIEW_STATUS_COMPLETED && updated?.status !== "delivered") {
+  if (n.statusId === EAGLEVIEW_STATUS_COMPLETED && updated?.status !== "AVAILABLE") {
+    // Queue only: the webhook never downloads. Retried ~12 times with backoff (hours),
+    // then the sweep revives it. Retrying a download never re-orders.
     await enqueueJob({
       type: "download_report",
       orderId: order?.id ?? null,
       reportId: n.reportId,
       dedupeKey: downloadJobKey(n.reportId),
+      maxAttempts: 12,
     })
     downloadQueued = true
   }

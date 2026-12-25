@@ -233,7 +233,7 @@ export async function handleReportCompleted(reportId: string): Promise<ProcessJo
 }
 
 /** Where internal report emails go. Falls back to EMAIL_FROM if unset. */
-function adminEmail(): string {
+export function adminEmail(): string {
   return (
     process.env.ROOFPITCH_ADMIN_EMAIL ??
     process.env.ADMIN_NOTIFICATION_EMAIL ??

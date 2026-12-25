@@ -60,6 +60,19 @@ export interface CreateJobOptions {
   refId?: string
 }
 
+/** PlaceOrder definitely did NOT reach EagleView (auth failure, rate limit). Safe to retry. */
+export class OrderNotPlacedError extends Error {}
+
+/** EagleView answered with a 4xx: the order was refused and nothing was charged. Do not retry as-is. */
+export class OrderRejectedError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+  }
+}
+
 export interface MeasurementProvider {
   readonly name: string
   /** Numeric status codes (EagleView StatusId / SubStatusId). Optional: only real providers have them. */
@@ -290,14 +303,29 @@ export class EagleViewProvider implements MeasurementProvider {
       ...(promoCode ? { PromoCode: promoCode } : {}),
     }
 
+    // Getting a token happens before anything is sent, so a failure here is a
+    // certain "not placed" and safe to retry.
+    let headers: Record<string, string>
+    try {
+      headers = (await this.headers()) as Record<string, string>
+    } catch (err) {
+      throw new OrderNotPlacedError(`EagleView auth failed before PlaceOrder: ${(err as Error).message}`)
+    }
+
+    // From here on a timeout or network error is AMBIGUOUS: EagleView may have
+    // accepted (and charged) the order. Those errors propagate unchanged and the
+    // worker records the order as "submission uncertain" instead of retrying.
     const res = await this.fetchWithTimeout(`${this.baseUrl}/v2/Order/PlaceOrder`, {
       method: "POST",
-      headers: await this.headers(),
+      headers,
       body: JSON.stringify(body),
     })
     if (!res.ok) {
-      const detail = await res.text().catch(() => "")
-      throw new Error(`EagleView PlaceOrder failed (${res.status}). ${detail.slice(0, 300)}`)
+      const detail = (await res.text().catch(() => "")).slice(0, 300)
+      const message = `EagleView PlaceOrder failed (${res.status}). ${detail}`
+      if (res.status === 429) throw new OrderNotPlacedError(message)
+      if (res.status >= 400 && res.status < 500 && res.status !== 408) throw new OrderRejectedError(message, res.status)
+      throw new Error(message)
     }
     // Docs show `[{ OrderId, ReportIds }]`; sandbox returns the bare object.
     // firstOf() handles both.
