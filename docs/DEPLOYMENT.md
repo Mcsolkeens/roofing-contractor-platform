@@ -78,7 +78,7 @@ Set `APP_ENV=production` in production. Hosting-specific variables (`VERCEL*`) a
 
 ## 3. Migrations and schema version
 
-- Source of truth: `lib/migrate-sql.ts`. The standalone files `scripts/001-setup-schema.sql`, `002-seed-contractors.sql` and `003-eagleview-orders.sql` mirror it.
+- Source of truth: `lib/migrate-sql.ts`. The standalone files `scripts/001-setup-schema.sql`, `002-seed-contractors.sql` and `003-eagleview-orders.sql` mirror it. Run `npm run check:sql-sync` after editing the contractor seed: it fails if the file and the embedded `SEED_SQL` differ.
 - Every statement is idempotent (`IF NOT EXISTS`, `ON CONFLICT`), so running it twice is safe. The `003` section also upgrades databases that ran the first version of the order tables.
 - Run with `POST /api/admin/migrate` (header `x-migrate-token: $MIGRATE_TOKEN`) or `node scripts/run-sql.mjs <file>`.
 - There is no schema-version table. The "version" is the set of idempotent migration files above. **TODO:** add a `schema_migrations` table if you want an auditable version number.

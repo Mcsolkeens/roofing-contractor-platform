@@ -1,9 +1,14 @@
 -- Seed contractors so matching + the admin dashboard have data to work with.
 -- Four approved contractors in each of four metros (matched by the first 2 chars
 -- of the FSA): M5 = Toronto, P3 = Greater Sudbury, K1 = Ottawa, V6 = Vancouver.
+--
+-- Idempotent: a row is skipped when a contractor with the same email
+-- (case-insensitive) already exists. Existing rows are never updated or deleted.
+-- Must stay identical to SEED_SQL in lib/migrate-sql.ts (npm run check:sql-sync).
 
 INSERT INTO contractors (company, contact_name, email, phone, service_area, postal_prefix, specialties, status)
-SELECT * FROM (VALUES
+SELECT seed.company, seed.contact_name, seed.email, seed.phone, seed.service_area, seed.postal_prefix, seed.specialties, seed.status
+FROM (VALUES
   -- Toronto (M5)
   ('Summit Roofing Co.',     'Dave Nguyen',    'leads@summitroofing.example', '416-555-0110', 'Downtown Toronto',   'M5V', ARRAY['shingles','metal'], 'approved'),
   ('Maple Leaf Exteriors',   'Sarah Bianchi',  'quotes@mapleleaf.example',    '416-555-0134', 'Downtown Toronto',   'M5H', ARRAY['shingles','flat'],  'approved'),
@@ -25,4 +30,6 @@ SELECT * FROM (VALUES
   ('Coastal Exteriors',      'Derek Lam',      'office@coastalext.example',   '604-555-0135', 'West End',           'V6G', ARRAY['metal','shingles'], 'approved'),
   ('Granville Roofing Co.',  'Sophie Nguyen',  'hello@granvilleroof.example', '604-555-0147', 'Yaletown',           'V6Z', ARRAY['shingles','flat'],  'approved')
 ) AS seed(company, contact_name, email, phone, service_area, postal_prefix, specialties, status)
-WHERE NOT EXISTS (SELECT 1 FROM contractors);
+WHERE NOT EXISTS (
+  SELECT 1 FROM contractors c WHERE lower(c.email) = lower(seed.email)
+);

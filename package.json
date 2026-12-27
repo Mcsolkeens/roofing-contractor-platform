@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "check:sql-sync": "node scripts/check-sql-sync.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-rds": "^3.1077.0",
