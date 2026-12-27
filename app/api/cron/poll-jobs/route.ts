@@ -3,7 +3,7 @@ import { getMeasurementRequestRepository } from "@/lib/workflow/repository"
 import { processMeasurementJob } from "@/lib/workflow/measurement-workflow"
 import { orderTrackingEnabled, queueSummary } from "@/lib/eagleview/orders"
 import { runJobs } from "@/lib/eagleview/worker"
-import { isProductionEnv } from "@/lib/runtime-env"
+import { appEnvironment } from "@/lib/runtime-env"
 
 export const runtime = "nodejs"
 // Never cache — this must run fresh on every scheduled invocation.
@@ -28,9 +28,9 @@ export const maxDuration = 60
  */
 function authorized(request: Request): boolean {
   const secret = process.env.WORKER_SECRET ?? process.env.CRON_SECRET
-  // No secret: only allow it outside production so local testing works. In
-  // production a missing secret rejects every call instead of opening the worker.
-  if (!secret) return !isProductionEnv()
+  // No secret: only open for local development. Preview and Production reject
+  // every call rather than exposing a publicly triggerable worker.
+  if (!secret) return appEnvironment() === "development"
   return request.headers.get("authorization") === `Bearer ${secret}`
 }
 

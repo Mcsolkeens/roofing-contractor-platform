@@ -9,6 +9,7 @@
 
 import { generateReportPdf, generateMaterialsPdf } from "@/lib/mock-report"
 import { resolveEagleViewProducts } from "@/lib/quote-scope"
+import { isProductionEnv } from "@/lib/runtime-env"
 
 export type MeasurementStatus = "pending" | "in_progress" | "ready" | "failed"
 
@@ -128,15 +129,31 @@ const EAGLEVIEW_HOSTS = {
   production: "https://apicenter.eagleview.com",
 } as const
 
+/**
+ * Which EagleView environment this deployment may use. Only a production
+ * deployment can reach the production API, so Preview and Development always
+ * use the sandbox even if EAGLEVIEW_ENV or EAGLEVIEW_API_BASE are set wrongly.
+ */
+function eagleviewEnvironment(): keyof typeof EAGLEVIEW_HOSTS {
+  return isProductionEnv() && process.env.EAGLEVIEW_ENV === "production" ? "production" : "sandbox"
+}
+
+function eagleviewBaseUrl(): string {
+  const override = process.env.EAGLEVIEW_API_BASE?.trim()
+  if (override) {
+    if (!isProductionEnv() && !override.includes("sandbox")) {
+      throw new Error("Refusing to use a non-sandbox EagleView API host outside production")
+    }
+    return override
+  }
+  return EAGLEVIEW_HOSTS[eagleviewEnvironment()]
+}
+
 export class EagleViewProvider implements MeasurementProvider {
   readonly name = "eagleview"
-  // API host for placing/reading orders. Resolution order:
-  //   1. EAGLEVIEW_API_BASE (explicit override)
-  //   2. EAGLEVIEW_ENV=sandbox|production   (defaults to sandbox)
-  private readonly baseUrl =
-    process.env.EAGLEVIEW_API_BASE ??
-    EAGLEVIEW_HOSTS[(process.env.EAGLEVIEW_ENV as keyof typeof EAGLEVIEW_HOSTS) ?? "sandbox"] ??
-    EAGLEVIEW_HOSTS.sandbox
+  // API host for placing/reading orders: EAGLEVIEW_API_BASE (sandbox-only outside
+  // production), otherwise the host for eagleviewEnvironment().
+  private readonly baseUrl = eagleviewBaseUrl()
   // OAuth token endpoint. Documented default is the API Center host.
   private readonly tokenUrl = process.env.EAGLEVIEW_TOKEN_URL ?? "https://apicenter.eagleview.com/oauth2/v1/token"
   private readonly timeoutMs = Number(process.env.EAGLEVIEW_TIMEOUT_MS ?? 20000)
@@ -162,7 +179,7 @@ export class EagleViewProvider implements MeasurementProvider {
     // its own pair; the generic pair stays pointed at the sandbox for Preview.
     const prodId = process.env.EAGLEVIEW_PROD_CLIENT_ID
     const prodSecret = process.env.EAGLEVIEW_PROD_CLIENT_SECRET
-    const useProdPair = process.env.EAGLEVIEW_ENV === "production" && Boolean(prodId && prodSecret)
+    const useProdPair = eagleviewEnvironment() === "production" && Boolean(prodId && prodSecret)
     const clientId = useProdPair ? prodId : process.env.EAGLEVIEW_CLIENT_ID
     const clientSecret = useProdPair ? prodSecret : process.env.EAGLEVIEW_CLIENT_SECRET
     if (!clientId || !clientSecret) {

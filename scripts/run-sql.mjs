@@ -29,10 +29,11 @@ const requiredEnv = (name) => {
 
 async function main() {
   const explicitDriver = process.env.DATA_DRIVER?.toLowerCase()
+  const isProduction = (process.env.APP_ENV ?? process.env.VERCEL_ENV) === "production"
+  // Same rule as lib/db.ts: outside production, DATABASE_URL then NEON_DATABASE_URL.
+  const plainUrl = process.env.DATABASE_URL?.trim() || process.env.NEON_DATABASE_URL?.trim()
   const driver =
-    (process.env.APP_ENV ?? process.env.VERCEL_ENV) !== "production" && process.env.DATABASE_URL && explicitDriver !== "memory"
-      ? "url"
-      : explicitDriver || "aurora"
+    !isProduction && plainUrl && explicitDriver !== "memory" ? "url" : explicitDriver || "aurora"
   const useUrl = driver === "url" || driver === "local"
   if (!useUrl && !["aurora", "db", "postgres", "auto"].includes(driver)) {
     throw new Error(`Unsupported DATA_DRIVER: ${driver}`)
@@ -40,12 +41,24 @@ async function main() {
   let pool
 
   if (useUrl) {
+    if (!plainUrl) throw new Error("Missing DATABASE_URL (or NEON_DATABASE_URL)")
+    const host = new URL(plainUrl).hostname
+    const productionHost = process.env.ROOFPITCH_NEW_PGHOST?.trim()
+    if (!isProduction && (host.endsWith(".rds.amazonaws.com") || (productionHost && host === productionHost))) {
+      throw new Error("Refusing to run against the production Aurora cluster from a non-production environment")
+    }
+    console.log(`[run-sql] target: ${host} (plain URL database), file: ${file}`)
     pool = new pg.Pool({
-      connectionString: process.env.DATABASE_URL,
-      ssl: { rejectUnauthorized: false },
+      connectionString: plainUrl,
+      ssl: process.env.DATABASE_SSL === "false" ? undefined : { rejectUnauthorized: false },
       max: 4,
     })
   } else {
+    if (!process.argv.includes("--confirm-aurora")) {
+      throw new Error(
+        `Target is the Aurora cluster ${process.env.ROOFPITCH_NEW_PGHOST ?? "(unset)"}. Re-run with --confirm-aurora to apply changes there.`,
+      )
+    }
     const accountId = requiredEnv("ROOFPITCH_NEW_AWS_ACCOUNT_ID")
     const region = requiredEnv("ROOFPITCH_NEW_AWS_REGION")
     const roleArn = requiredEnv("ROOFPITCH_NEW_AWS_ROLE_ARN")

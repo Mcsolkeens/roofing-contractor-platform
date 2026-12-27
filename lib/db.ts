@@ -29,8 +29,37 @@ function requiredEnv(name: string): string {
 export function resolveDataDriver(): string {
   const explicit = process.env.DATA_DRIVER?.toLowerCase()
   if (explicit === "memory") return "memory"
-  if (!isProductionEnv() && process.env.DATABASE_URL) return "url"
+  if (!isProductionEnv() && previewDatabaseUrl()) return "url"
   return explicit || "aurora"
+}
+
+/**
+ * Connection string for the plain-URL (Neon) database. Preview and Development
+ * read DATABASE_URL, then the Neon integration's NEON_DATABASE_URL. It refuses
+ * anything that looks like the production Aurora cluster so a copied variable
+ * can never point a Preview deployment at production data.
+ */
+export function previewDatabaseUrl(): string | undefined {
+  const url = process.env.DATABASE_URL?.trim() || process.env.NEON_DATABASE_URL?.trim()
+  if (!url) return undefined
+  if (isProductionEnv()) return url
+  const productionHost = process.env.ROOFPITCH_NEW_PGHOST?.trim()
+  let host = ""
+  try {
+    host = new URL(url).hostname
+  } catch {
+    throw new Error("DATABASE_URL is not a valid connection string")
+  }
+  if (host.endsWith(".rds.amazonaws.com") || (productionHost && host === productionHost)) {
+    throw new Error("Refusing to connect a non-production deployment to the production Aurora cluster")
+  }
+  return url
+}
+
+function connectionUrl(): string {
+  const url = previewDatabaseUrl()
+  if (!url) throw new Error("Missing required environment variable: DATABASE_URL (or NEON_DATABASE_URL)")
+  return url
 }
 
 interface AuroraTarget {
@@ -98,7 +127,7 @@ export function describeDatabaseTarget() {
   const driver = resolveDataDriver()
   if (driver === "url" || driver === "local") {
     try {
-      const host = new URL(requiredEnv("DATABASE_URL")).hostname
+      const host = new URL(connectionUrl()).hostname
       return {
         environment,
         configured: true as const,
@@ -165,7 +194,7 @@ async function createPool(role: Role): Promise<Pool> {
 
   if (driver === "url" || driver === "local") {
     return new Pool({
-      connectionString: requiredEnv("DATABASE_URL"),
+      connectionString: connectionUrl(),
       ssl: process.env.DATABASE_SSL === "false" ? undefined : { rejectUnauthorized: false },
       max: 10,
     })

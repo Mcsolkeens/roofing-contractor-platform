@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose"
+import { isProductionEnv } from "@/lib/runtime-env"
 
 const JWKS_URL = new URL("https://evkeys.eagleview.com/auth/jwks.json")
 const jwks = createRemoteJWKSet(JWKS_URL)
@@ -16,7 +17,12 @@ export interface OrderStatusUpdate {
 export class WebhookAuthError extends Error {}
 
 function configuredClientIds(): string[] {
-  return [process.env.EAGLEVIEW_PROD_CLIENT_ID, process.env.EAGLEVIEW_CLIENT_ID]
+  // Outside production only the sandbox client is accepted, so a callback signed
+  // for the production client can never drive a Preview deployment.
+  const ids = isProductionEnv()
+    ? [process.env.EAGLEVIEW_PROD_CLIENT_ID, process.env.EAGLEVIEW_CLIENT_ID]
+    : [process.env.EAGLEVIEW_CLIENT_ID]
+  return ids
     .map((v) => v?.trim())
     .filter((v): v is string => Boolean(v))
 }
