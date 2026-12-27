@@ -118,7 +118,7 @@ Set `APP_ENV=production` in production. Hosting-specific variables (`VERCEL*`) a
 
 - One endpoint: `GET /api/cron/poll-jobs`, every minute, header `Authorization: Bearer $WORKER_SECRET`.
 - It claims due jobs, runs them within a time budget, and sweeps orders that have had no callback for `EAGLEVIEW_POLL_STALE_MINUTES`.
-- `vercel.json` carries the Vercel Cron entry (`* * * * *`). Off Vercel, replace it with EventBridge Scheduler (rate 1 minute) calling the URL, or a server cron using `curl`. Remove or ignore `vercel.json` once moved.
+- `vercel.json` carries a daily Vercel Cron entry (`0 9 * * *`) because the Hobby plan rejects anything more frequent and fails the whole deployment. Daily is only a safety net. For real polling every minute, use an external scheduler (EventBridge Scheduler rate 1 minute, GitHub Actions, or a server cron using `curl`) or upgrade to Vercel Pro and set `* * * * *`.
 - Without a scheduler, jobs only run when a request triggers the inline worker, so a scheduler is required in production.
 
 ## 9. Secrets and IAM permissions
