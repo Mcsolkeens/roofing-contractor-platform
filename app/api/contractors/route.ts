@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server"
-import { getContractorRepository, normalizeFsa, type ContractorInput } from "@/lib/workflow/repository"
+import {
+  DuplicateContractorEmailError,
+  getContractorRepository,
+  normalizeFsa,
+  type ContractorInput,
+} from "@/lib/workflow/repository"
 import { deleteContractorLogo, uploadContractorLogo } from "@/lib/providers/contractor-logos"
 import { sanitizeWebsite, toPublicContractor } from "@/lib/public-contractors"
 
@@ -124,6 +129,15 @@ export async function POST(req: Request) {
     if (logoKey) await deleteContractorLogo(logoKey).catch(() => undefined)
     if (error instanceof Error && error.name === "InvalidContractorLogoError") {
       return NextResponse.json({ error: error.message }, { status: 400 })
+    }
+    if (error instanceof DuplicateContractorEmailError) {
+      return NextResponse.json(
+        {
+          error: "This email address is already registered. Use a different business email, or contact support if you need to update your existing application.",
+          code: "email_already_registered",
+        },
+        { status: 409 },
+      )
     }
     return NextResponse.json(
       { error: "Application could not be saved. Please try again." },

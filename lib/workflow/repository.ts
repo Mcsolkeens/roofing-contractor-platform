@@ -96,6 +96,14 @@ export interface MeasurementRequest {
 /* Interfaces                                                          */
 /* ------------------------------------------------------------------ */
 
+/** Thrown by `ContractorRepository.create` when another contractor already uses the email (case-insensitive). */
+export class DuplicateContractorEmailError extends Error {
+  constructor() {
+    super("A contractor with this email address already exists.")
+    this.name = "DuplicateContractorEmailError"
+  }
+}
+
 export interface ContractorRepository {
   create(input: ContractorInput): Promise<Contractor>
   /** Pass `replica: true` for public, read-only listings that may be served by the Aurora reader endpoint. */
@@ -185,6 +193,10 @@ const memRequests = new Map<string, MeasurementRequest>()
 
 export class InMemoryContractorRepository implements ContractorRepository {
   async create(input: ContractorInput): Promise<Contractor> {
+    const email = input.email.toLowerCase()
+    if (memContractors.some((existing) => existing.email.toLowerCase() === email)) {
+      throw new DuplicateContractorEmailError()
+    }
     const contractor: Contractor = {
       id: `c_${Date.now()}`,
       ...input,
@@ -363,28 +375,41 @@ function mapContractor(r: ContractorRow): Contractor {
 
 export class DbContractorRepository implements ContractorRepository {
   async create(input: ContractorInput): Promise<Contractor> {
-    const { rows } = await query<ContractorRow>(
-      `INSERT INTO contractors (
-         company, contact_name, email, phone, service_area, postal_prefix, specialties,
-         description, year_established, logo_url, logo_key, website, onboarding
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-      [
-        input.company,
-        input.contactName,
-        input.email,
-        input.phone ?? null,
-        input.serviceArea ?? null,
-        input.postalPrefix ?? null,
-        input.specialties,
-        input.description ?? null,
-        input.yearEstablished ?? null,
-        input.logoUrl ?? null,
-        input.logoKey ?? null,
-        input.website ?? null,
-        JSON.stringify(input.onboarding ?? {}),
-      ],
-    )
-    return mapContractor(rows[0])
+    // Without a unique index the NOT EXISTS guard is the duplicate check; two
+    // simultaneous submissions can still both pass it until the index is added.
+    // SQLSTATE 23505 is handled below so the index will surface the same error.
+    try {
+      const { rows } = await query<ContractorRow>(
+        `INSERT INTO contractors (
+           company, contact_name, email, phone, service_area, postal_prefix, specialties,
+           description, year_established, logo_url, logo_key, website, onboarding
+         )
+         SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text[],
+                $8::text, $9::integer, $10::text, $11::text, $12::text, $13::jsonb
+         WHERE NOT EXISTS (SELECT 1 FROM contractors WHERE lower(email) = lower($3::text))
+         RETURNING *`,
+        [
+          input.company,
+          input.contactName,
+          input.email,
+          input.phone ?? null,
+          input.serviceArea ?? null,
+          input.postalPrefix ?? null,
+          input.specialties,
+          input.description ?? null,
+          input.yearEstablished ?? null,
+          input.logoUrl ?? null,
+          input.logoKey ?? null,
+          input.website ?? null,
+          JSON.stringify(input.onboarding ?? {}),
+        ],
+      )
+      if (!rows[0]) throw new DuplicateContractorEmailError()
+      return mapContractor(rows[0])
+    } catch (err) {
+      if ((err as { code?: string }).code === "23505") throw new DuplicateContractorEmailError()
+      throw err
+    }
   }
 
   async listByStatus(status: ContractorStatus | "all", opts?: { replica?: boolean }): Promise<Contractor[]> {
@@ -657,6 +682,7 @@ function withFallback<T extends object>(primary: T, fallback: T): T {
         try {
           return await (primaryValue as (...a: unknown[]) => Promise<unknown>).apply(target, args)
         } catch (err) {
+          if (err instanceof DuplicateContractorEmailError) throw err
           dbUnavailable = true
           if (!canUseFallback) throw err
           console.log(
