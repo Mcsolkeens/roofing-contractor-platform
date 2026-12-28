@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Check, X, Clock, LogOut, MapPin, Mail, Phone, FileText, Send, Paperclip, RefreshCw } from "lucide-react"
 import type { Contractor, ContractorStatus, MeasurementRequest } from "@/lib/workflow/repository"
 import type { SentEmail } from "@/lib/providers/email"
+import { ReviewOrdersPanel } from "@/components/admin/review-orders-panel"
 
 type Filter = ContractorStatus | "all"
 
@@ -320,6 +321,8 @@ export function AdminDashboard() {
           </div>
         ))}
       </div>
+
+      <ReviewOrdersPanel />
 
       {/* Recent homeowner requests */}
       <h2 className="mt-12 font-heading text-2xl font-bold tracking-tight">Recent quote requests</h2>

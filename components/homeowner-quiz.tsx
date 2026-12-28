@@ -174,6 +174,7 @@ export function HomeownerQuiz() {
   const [submitted, setSubmitted] = useState(false)
   const [orderRef, setOrderRef] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
 
   const [contractors, setContractors] = useState<PublicContractor[]>([])
   const [loadingContractors, setLoadingContractors] = useState(false)
@@ -268,13 +269,17 @@ export function HomeownerQuiz() {
           contractorIds: selectedIds,
         }),
       })
-      const data = (await res.json().catch(() => null)) as { refId?: string | null } | null
+      const data = (await res.json().catch(() => null)) as { refId?: string | null; error?: string } | null
+      if (!res.ok) {
+        setSubmitError(data?.error ?? "We could not submit your request. Please try again.")
+        return
+      }
       setOrderRef(data?.refId ?? null)
-    } catch (err) {
-      console.log("[v0] measurement request failed:", (err as Error).message)
+      setSubmitted(true)
+    } catch {
+      setSubmitError("We could not reach the server. Check your connection and try again.")
     } finally {
       setSubmitting(false)
-      setSubmitted(true)
     }
   }
 
@@ -297,6 +302,7 @@ export function HomeownerQuiz() {
     setEmail("")
     setSubmitted(false)
     setOrderRef(null)
+    setSubmitError(null)
     setContractors([])
     setSelectedIds([])
   }
@@ -406,6 +412,15 @@ export function HomeownerQuiz() {
                     />
                   </div>
                 </div>
+
+                {submitError && (
+                  <p
+                    role="alert"
+                    className="mb-6 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+                  >
+                    {submitError}
+                  </p>
+                )}
 
                 {/* Scope — what to quote for (drives the report we order) */}
                 {current.kind === "scope" && (
