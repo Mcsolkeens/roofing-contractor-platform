@@ -11,7 +11,7 @@
  * interfaces, so switching drivers changes nothing else.
  */
 
-import { query, queryRead, resolveDataDriver } from "@/lib/db"
+import { previewDatabaseUrl, query, queryRead, resolveDataDriver } from "@/lib/db"
 import { isProductionEnv } from "@/lib/runtime-env"
 
 /* ------------------------------------------------------------------ */
@@ -640,12 +640,50 @@ export class DbMeasurementRequestRepository implements MeasurementRequestReposit
 /* Factories                                                           */
 /* ------------------------------------------------------------------ */
 
-export function useAurora(): boolean {
+/**
+ * Why the repositories are (or are not) backed by Postgres. Preview and
+ * Development resolve the plain-URL database through previewDatabaseUrl(), the
+ * same function the connection pool uses, so selection and connection can never
+ * disagree. Production keeps requiring DATABASE_URL for the url/local drivers and
+ * uses the Aurora target for aurora/db/postgres/auto.
+ */
+function selectRepositoryDriver(): { postgres: boolean; reason?: string } {
   const driver = resolveDataDriver()
-  if (driver === "memory") return false
-  if (driver === "url" || driver === "local") return Boolean(process.env.DATABASE_URL)
-  if (driver === "aurora" || driver === "db" || driver === "postgres" || driver === "auto") return true
+  if (driver === "memory") return { postgres: false, reason: "DATA_DRIVER=memory" }
+  if (driver === "url" || driver === "local") {
+    const hasUrl = isProductionEnv() ? Boolean(process.env.DATABASE_URL) : Boolean(previewDatabaseUrl())
+    return hasUrl
+      ? { postgres: true }
+      : { postgres: false, reason: `DATA_DRIVER=${driver} but no database URL (DATABASE_URL or NEON_DATABASE_URL) is set` }
+  }
+  if (driver === "aurora" || driver === "db" || driver === "postgres" || driver === "auto") return { postgres: true }
   throw new Error(`Unsupported DATA_DRIVER: ${driver}`)
+}
+
+export function useAurora(): boolean {
+  const selection = selectRepositoryDriver()
+  if (!selection.postgres) warnMemoryOnce(selection.reason ?? "no database configured")
+  return selection.postgres
+}
+
+/** What the repositories are actually doing right now, for the admin status endpoint. */
+export function repositoryStatus(): {
+  driver: "postgres" | "memory"
+  reason?: string
+  runtimeFallback: boolean
+} {
+  const selection = selectRepositoryDriver()
+  if (!selection.postgres) return { driver: "memory", reason: selection.reason, runtimeFallback: false }
+  return { driver: "postgres", runtimeFallback: dbUnavailable }
+}
+
+const warnedMemoryReasons = new Set<string>()
+
+/** Non-production only: tell the operator once per process that data is not being persisted. */
+function warnMemoryOnce(reason: string) {
+  if (isProductionEnv() || warnedMemoryReasons.has(reason)) return
+  warnedMemoryReasons.add(reason)
+  console.warn(`[roofpitch] WARNING: using in-memory storage, data will not persist (${reason}).`)
 }
 
 /**
@@ -685,9 +723,7 @@ function withFallback<T extends object>(primary: T, fallback: T): T {
           if (err instanceof DuplicateContractorEmailError) throw err
           dbUnavailable = true
           if (!canUseFallback) throw err
-          console.log(
-            `[v0] Database unavailable (${String(prop)}): ${(err as Error).message}. Falling back to in-memory reads.`,
-          )
+          warnMemoryOnce(`database call ${String(prop)} failed: ${(err as Error).message}`)
           return (fallbackValue as (...a: unknown[]) => unknown).apply(fallback, args)
         }
       }

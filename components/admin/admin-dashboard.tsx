@@ -34,7 +34,14 @@ export function AdminDashboard() {
     emails: SentEmail[]
   }>(`/api/admin/contractors?status=${filter}`, fetcher, { refreshInterval: 5000 })
 
-  const { data: status } = useSWR<{ persistent: boolean; driver: string; error?: string }>(
+  const { data: status } = useSWR<{
+    persistent: boolean
+    driver: string
+    repositoryDriver?: "postgres" | "memory"
+    repositoryReason?: string
+    runtimeFallback?: boolean
+    error?: string
+  }>(
     "/api/admin/status",
     fetcher,
     { refreshInterval: 15000 },
@@ -148,9 +155,15 @@ export function AdminDashboard() {
         <div className="mt-4 rounded-lg border border-accent/40 bg-accent/10 px-4 py-3 text-sm">
           <p className="font-medium text-foreground">Temporary storage — data will not persist</p>
           <p className="mt-1 text-muted-foreground text-pretty">
-            The database isn&apos;t connected, so new registrations and approvals reset when the
-            server restarts. Reports still generate and email. To enable permanent storage, finish
-            the Aurora/AWS trust setup.
+            New registrations and approvals reset when the server restarts. Reports still generate
+            and email.
+            {status.repositoryReason
+              ? ` Reason: ${status.repositoryReason}.`
+              : status.runtimeFallback
+                ? " The database was configured but a call to it failed, so reads fell back to memory."
+                : status.error
+                  ? ` The database could not be reached: ${status.error}`
+                  : ""}
           </p>
         </div>
       )}

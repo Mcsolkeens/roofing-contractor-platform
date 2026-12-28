@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { isAuthenticated } from "@/lib/admin-auth"
 import { describeDatabaseTarget, pingDatabase, pingReader, query, resolveDataDriver } from "@/lib/db"
+import { repositoryStatus } from "@/lib/workflow/repository"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -32,9 +33,19 @@ export async function GET() {
     }
   }
 
+  let repository: ReturnType<typeof repositoryStatus>
+  try {
+    repository = repositoryStatus()
+  } catch (err) {
+    repository = { driver: "memory", reason: (err as Error).message, runtimeFallback: false }
+  }
+
   return NextResponse.json({
     driver,
-    persistent: usingDatabase && db.ok,
+    repositoryDriver: repository.driver,
+    repositoryReason: repository.reason,
+    runtimeFallback: repository.runtimeFallback,
+    persistent: repository.driver === "postgres" && !repository.runtimeFallback && usingDatabase && db.ok,
     dbReachable: db.ok,
     readerReachable: reader?.ok,
     readerError: reader && !reader.ok ? reader.error : undefined,
