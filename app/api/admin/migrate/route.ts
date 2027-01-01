@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { isAuthenticated } from "@/lib/admin-auth"
 import { query } from "@/lib/db"
-import { SCHEMA_SQL, SEED_SQL } from "@/lib/migrate-sql"
+import { EAGLEVIEW_SCHEMA_SQL, SCHEMA_SQL, SEED_SQL } from "@/lib/migrate-sql"
 import { isProductionEnv } from "@/lib/runtime-env"
 
 export const runtime = "nodejs"
@@ -13,7 +13,8 @@ export const maxDuration = 60
  *
  *   curl -X POST /api/admin/migrate -H "x-migrate-token: <token>"
  *
- * Pass ?seed=true to also add demo contractors. Seeding is refused with 403 when
+ * Pass ?scope=eagleview to apply only the four EagleView tables (nothing else is
+ * touched, and it cannot be combined with seed). Pass ?seed=true to also add demo contractors. Seeding is refused with 403 when
  * APP_ENV=production, even with a valid token; the schema step still works.
  */
 export async function POST(req: Request) {
@@ -25,6 +26,16 @@ export async function POST(req: Request) {
 
   const url = new URL(req.url)
   const withSeed = url.searchParams.get("seed") === "true"
+  const scope = url.searchParams.get("scope")
+  if (scope !== null && scope !== "eagleview") {
+    return NextResponse.json({ error: "invalid_scope", message: 'scope must be "eagleview" when set.' }, { status: 400 })
+  }
+  if (scope === "eagleview" && withSeed) {
+    return NextResponse.json(
+      { error: "invalid_request", message: "The eagleview scope never seeds data." },
+      { status: 400 },
+    )
+  }
   if (withSeed && isProductionEnv()) {
     return NextResponse.json(
       {
@@ -37,8 +48,13 @@ export async function POST(req: Request) {
   const ran: string[] = []
 
   try {
-    await query(SCHEMA_SQL)
-    ran.push("schema")
+    if (scope === "eagleview") {
+      await query(EAGLEVIEW_SCHEMA_SQL)
+      ran.push("schema:eagleview")
+    } else {
+      await query(SCHEMA_SQL)
+      ran.push("schema")
+    }
     if (withSeed) {
       await query(SEED_SQL)
       ran.push("seed")

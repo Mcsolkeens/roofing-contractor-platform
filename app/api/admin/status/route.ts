@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { isAuthenticated } from "@/lib/admin-auth"
 import { describeDatabaseTarget, pingDatabase, pingReader, query, resolveDataDriver } from "@/lib/db"
+import { CONTRACTOR_ADDED_COLUMNS } from "@/lib/migrate-sql"
 import { repositoryStatus } from "@/lib/workflow/repository"
 
 export const runtime = "nodejs"
@@ -16,6 +17,67 @@ const EXPECTED_TABLES = [
   "eagleview_jobs",
   "eagleview_report_files",
 ]
+
+type LiveColumn = {
+  column_name: string
+  data_type: string
+  character_maximum_length: number | null
+  is_nullable: "YES" | "NO"
+}
+
+/** Read-only comparison of the live contractors table with the columns the schema script adds. */
+async function describeContractorColumns() {
+  try {
+    const { rows } = await query<LiveColumn>(
+      `SELECT column_name, data_type, character_maximum_length, is_nullable
+         FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'contractors'
+        ORDER BY ordinal_position`,
+    )
+    const live = new Map(rows.map((row) => [row.column_name, row]))
+    const missing: string[] = []
+    const mismatched: { column: string; expected: string; actual: string }[] = []
+
+    for (const expected of CONTRACTOR_ADDED_COLUMNS) {
+      const actual = live.get(expected.name)
+      if (!actual) {
+        missing.push(expected.name)
+        continue
+      }
+      const actualNullable = actual.is_nullable === "YES"
+      const sameShape =
+        actual.data_type === expected.dataType &&
+        (expected.maxLength === null || actual.character_maximum_length === expected.maxLength) &&
+        actualNullable === expected.nullable
+      if (!sameShape) {
+        const describe = (type: string, length: number | null, nullable: boolean) =>
+          `${type}${length ? `(${length})` : ""} ${nullable ? "NULL" : "NOT NULL"}`
+        mismatched.push({
+          column: expected.name,
+          expected: describe(expected.dataType, expected.maxLength, expected.nullable),
+          actual: describe(actual.data_type, actual.character_maximum_length, actualNullable),
+        })
+      }
+    }
+
+    const expectedNames = new Set<string>(CONTRACTOR_ADDED_COLUMNS.map((column) => column.name))
+    const constraints = await query<{ definition: string }>(
+      `SELECT pg_get_constraintdef(oid) AS definition
+         FROM pg_constraint
+        WHERE conrelid = to_regclass('contractors') AND contype IN ('c', 'u', 'f')`,
+    )
+
+    return {
+      present: CONTRACTOR_ADDED_COLUMNS.map((column) => column.name).filter((name) => live.has(name)),
+      missing,
+      mismatched,
+      otherColumns: rows.map((row) => row.column_name).filter((name) => !expectedNames.has(name)),
+      constraints: constraints.rows.map((row) => row.definition),
+    }
+  } catch {
+    return { error: "contractors columns could not be read" }
+  }
+}
 
 export async function GET() {
   if (!(await isAuthenticated())) {
@@ -42,6 +104,8 @@ export async function GET() {
     }
   }
 
+  const contractorColumns = usingDatabase && db.ok && tables?.contractors !== null ? await describeContractorColumns() : undefined
+
   let repository: ReturnType<typeof repositoryStatus>
   try {
     repository = repositoryStatus()
@@ -61,6 +125,7 @@ export async function GET() {
     error: db.ok ? undefined : db.error,
     target: describeDatabaseTarget(),
     tables,
+    contractorColumns,
     schemaReady: tables ? EXPECTED_TABLES.every((t) => tables[t] !== null) : false,
   })
 }
