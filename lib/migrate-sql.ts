@@ -8,7 +8,7 @@
  * endpoint is safe to run repeatedly.
  */
 
-export const SCHEMA_SQL = `
+export const BASE_SCHEMA_SQL = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS contractors (
@@ -95,7 +95,15 @@ CREATE TABLE IF NOT EXISTS report_files (
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TABLE IF NOT EXISTS eagleview_orders (
+`
+
+/**
+ * The four EagleView tables and their order-lifecycle upgrade. Touches only
+ * eagleview_* objects (it references measurement_requests through a foreign key
+ * but never alters it), so it can be applied on its own with
+ * POST /api/admin/migrate?scope=eagleview.
+ */
+export const EAGLEVIEW_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS eagleview_orders (
   id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   ref_id                  VARCHAR(24) NOT NULL UNIQUE,
   request_id              UUID REFERENCES measurement_requests(id) ON DELETE SET NULL,
@@ -213,6 +221,27 @@ CREATE TABLE IF NOT EXISTS eagleview_report_files (
   UNIQUE (order_id, file_kind)
 );
 `
+
+export const SCHEMA_SQL = BASE_SCHEMA_SQL + EAGLEVIEW_SCHEMA_SQL
+
+/**
+ * The contractors columns that BASE_SCHEMA_SQL adds with ALTER TABLE ... ADD
+ * COLUMN IF NOT EXISTS, as information_schema reports them. The status route
+ * compares the live table against this list without changing anything.
+ */
+export const CONTRACTOR_ADDED_COLUMNS = [
+  { name: "description", dataType: "character varying", maxLength: 1000, nullable: true },
+  { name: "year_established", dataType: "integer", maxLength: null, nullable: true },
+  { name: "logo_url", dataType: "text", maxLength: null, nullable: true },
+  { name: "logo_key", dataType: "text", maxLength: null, nullable: true },
+  { name: "website", dataType: "character varying", maxLength: 500, nullable: true },
+  { name: "onboarding", dataType: "jsonb", maxLength: null, nullable: false },
+  { name: "verified_business", dataType: "boolean", maxLength: null, nullable: false },
+  { name: "verified_iko", dataType: "boolean", maxLength: null, nullable: false },
+  { name: "verified_bp", dataType: "boolean", maxLength: null, nullable: false },
+  { name: "verified_insurance", dataType: "boolean", maxLength: null, nullable: false },
+  { name: "verified_wsib", dataType: "boolean", maxLength: null, nullable: false },
+] as const
 
 /**
  * Demo contractors: four approved companies in each of four metros.
