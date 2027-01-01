@@ -6,7 +6,16 @@ import { repositoryStatus } from "@/lib/workflow/repository"
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-const EXPECTED_TABLES = ["contractors", "measurement_requests", "request_contractors", "report_files"]
+const EXPECTED_TABLES = [
+  "contractors",
+  "measurement_requests",
+  "request_contractors",
+  "report_files",
+  "eagleview_orders",
+  "eagleview_order_events",
+  "eagleview_jobs",
+  "eagleview_report_files",
+]
 
 export async function GET() {
   if (!(await isAuthenticated())) {
