@@ -47,12 +47,18 @@ export function ContractorRegister() {
         company: values.business, contactName: values.contact, email: values.email, phone: values.phone,
         serviceArea: values.city, postalCode: values.postalCode, specialties: getList("services").map((s) => s.toLowerCase()),
         description: values.description, yearEstablished: values.yearEstablished ? Number(values.yearEstablished) : undefined,
-        logoUrl: logo ?? undefined, onboarding: values,
+        logoDataUrl: logo ?? undefined, onboarding: values,
       }),
     })
     setLoading(false)
-    if (res.ok) setSubmitted(true)
-    else setError((await res.json().catch(() => ({})) as { error?: string }).error ?? "Something went wrong. Please try again.")
+    if (res.ok) {
+      setSubmitted(true)
+      return
+    }
+    const payload = (await res.json().catch(() => ({}))) as { error?: string }
+    setError(payload.error ?? "Something went wrong. Please try again.")
+    // The email field is on the first step, so send the applicant back to it.
+    if (res.status === 409) setStep(0)
   }
 
   function next() { if (step < 5) setStep((current) => current + 1); else void submit() }
@@ -72,7 +78,7 @@ export function ContractorRegister() {
               <div className="flex items-center justify-between gap-4"><div><p className="text-sm font-medium text-accent">Step {step + 1} of 6</p><h3 className="mt-1 font-heading text-2xl font-bold">{stepNames[step]}</h3></div><span className="text-sm text-muted-foreground">{Math.round(((step + 1) / 6) * 100)}%</span></div>
               <div className="mt-5 flex gap-1.5" aria-label="Onboarding progress">{stepNames.map((name, index) => <span key={name} className={`h-1.5 flex-1 rounded-full ${index <= step ? "bg-accent" : "bg-muted"}`} title={name} />)}</div>
               <div className="mt-8 min-h-[410px] animate-in fade-in duration-300">{step === 0 && <BusinessStep values={values} setValue={setValue} logo={logo} setLogo={setLogo} fileRef={fileRef} />}{step === 1 && <ServicesStep values={values} toggle={toggle} />}{step === 2 && <CredentialsStep values={values} setValue={setValue} />}{step === 3 && <AreaStep values={values} setValue={setValue} />}{step === 4 && <EstimateStep values={values} setValue={setValue} />}{step === 5 && <PortfolioStep values={values} setValue={setValue} />}</div>
-              {error && <p className="mt-4 text-sm text-destructive">{error}</p>}
+              {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
               <div className="mt-6 flex gap-3 border-t border-border pt-6"><Button type="button" variant="outline" onClick={() => setStep((current) => Math.max(0, current - 1))} disabled={step === 0} className="h-12 flex-1"><ChevronLeft className="mr-1 h-4 w-4" /> Back</Button><Button type="button" onClick={next} disabled={loading || !stepValid()} className="h-12 flex-1 bg-accent text-accent-foreground hover:bg-accent/90">{loading ? "Submitting…" : step === 5 ? "Submit application" : "Continue"}{step < 5 && <ChevronRight className="ml-1 h-4 w-4" />}</Button></div>
               <p className="mt-3 text-center text-xs text-muted-foreground">Save your progress by moving between steps. You can update your profile after approval.</p>
             </> : <div className="flex flex-col items-center py-16 text-center"><span className="flex h-16 w-16 items-center justify-center rounded-full bg-accent"><CheckCircle2 className="h-9 w-9 text-accent-foreground" /></span><h3 className="mt-6 font-heading text-2xl font-bold">Application received</h3><p className="mt-2 max-w-sm text-muted-foreground">Thanks for applying. Our team will review your business and credentials before your profile goes live.</p></div>}

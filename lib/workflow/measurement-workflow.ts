@@ -22,6 +22,9 @@
 import { getMeasurementProvider, annotateMockJob } from "@/lib/providers/measurement"
 import { getEmailProvider } from "@/lib/providers/email"
 import { getStorageProvider } from "@/lib/providers/storage"
+import { resolveEagleViewProducts } from "@/lib/quote-scope"
+import { createOrder, orderTrackingEnabled } from "@/lib/eagleview/orders"
+import { enqueueJob } from "@/lib/eagleview/queue"
 import {
   getContractorRepository,
   getMeasurementRequestRepository,
@@ -46,6 +49,8 @@ export interface StartRequestInput {
 export interface StartRequestResult {
   requestId: string
   jobId: string
+  /** RoofPitch order reference ("RP-..."), shown on the homeowner confirmation. Set when orders are tracked. */
+  refId?: string
   matchedContractors: { id: string; name: string }[]
 }
 
@@ -69,7 +74,39 @@ export async function startMeasurementRequest(input: StartRequestInput): Promise
       ? await contractorRepo.findByIds(input.contractorIds)
       : await contractorRepo.findNearest(input.postalCode, 4)
 
-  // 3. Order the measurement (provider-agnostic). Pass structured parts so the
+  // 3a. Durable path: record the order with our own reference ID and queue the
+  //     EagleView call. The homeowner gets their confirmation immediately; a
+  //     background worker places the order, and webhooks / polling finish it.
+  if (orderTrackingEnabled()) {
+    const { primaryProductId, addOnProductIds } = resolveEagleViewProducts(input.scopes)
+    const order = await createOrder({
+      requestId: request.id,
+      provider: measurement.name,
+      scopes: input.scopes ?? [],
+      address: {
+        display: input.address,
+        structured: { address: input.address, city: "", state: "", zip: input.postalCode },
+      },
+      primaryProductId,
+      deliveryProductId: Number(process.env.EAGLEVIEW_DELIVERY_PRODUCT_ID ?? 8),
+      addOnProductIds,
+    })
+    await requestRepo.setMatches(
+      request.id,
+      contractors.map((c) => c.id),
+    )
+    await requestRepo.update(request.id, { provider: measurement.name, status: "measurement_ordered" })
+    await enqueueJob({ type: "submit_order", orderId: order.id, dedupeKey: `submit:${order.id}`, maxAttempts: 5 })
+
+    return {
+      requestId: request.id,
+      jobId: "",
+      refId: order.ref_id,
+      matchedContractors: contractors.map((c) => ({ id: c.id, name: c.company })),
+    }
+  }
+
+  // 3b. Legacy path (no database): order inline. Pass structured parts so the
   //    provider (and the mock PDF) can use the postal code.
   const job = await measurement.createJob(
     input.address,
@@ -132,6 +169,9 @@ export async function processMeasurementJob(jobId: string): Promise<ProcessJobRe
   const request = await requestRepo.findByJobId(jobId)
   if (!request) throw new Error(`No request found for job ${jobId}`)
 
+  // Already delivered (duplicate webhook, retry, or cron overlap): never re-send.
+  if (request.status === "contractors_notified") return { status: "ready", emailed: 0 }
+
   // 1. Is the report ready yet?
   const status = await measurement.getStatus(jobId)
   if (status.status !== "ready") {
@@ -164,8 +204,37 @@ export async function processMeasurementJob(jobId: string): Promise<ProcessJobRe
   return { status: "ready", emailed: 1 }
 }
 
+/**
+ * Called by the EagleView webhook when a report is completed. Reports we have a
+ * stored request for go through the normal delivery path. A completed report
+ * with no stored request (for example one ordered by hand) is still emailed to
+ * the admin so it is never lost.
+ */
+export async function handleReportCompleted(reportId: string): Promise<ProcessJobResult> {
+  const request = await getMeasurementRequestRepository().findByJobId(reportId)
+  if (request) return processMeasurementJob(reportId)
+
+  const measurement = getMeasurementProvider()
+  const status = await measurement.getStatus(reportId)
+  if (status.status !== "ready") return { status: status.status }
+
+  const report = await measurement.downloadReport(reportId)
+  const materials = await measurement.downloadMaterials(reportId)
+  await getEmailProvider().send({
+    to: adminEmail(),
+    subject: `EagleView report ready — report ${reportId}`,
+    html: `<p><strong>EagleView finished report ${reportId}.</strong></p>
+      <p>It is not linked to a stored homeowner request. The report and measurements are attached.</p>`,
+    attachments: [
+      { filename: report.filename, base64: report.base64, contentType: report.contentType },
+      { filename: materials.filename, base64: materials.base64, contentType: materials.contentType },
+    ],
+  })
+  return { status: "ready", emailed: 1 }
+}
+
 /** Where internal report emails go. Falls back to EMAIL_FROM if unset. */
-function adminEmail(): string {
+export function adminEmail(): string {
   return (
     process.env.ROOFPITCH_ADMIN_EMAIL ??
     process.env.ADMIN_NOTIFICATION_EMAIL ??

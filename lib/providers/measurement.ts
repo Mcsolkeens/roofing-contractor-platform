@@ -9,6 +9,7 @@
 
 import { generateReportPdf, generateMaterialsPdf } from "@/lib/mock-report"
 import { resolveEagleViewProducts } from "@/lib/quote-scope"
+import { isProductionEnv } from "@/lib/runtime-env"
 
 export type MeasurementStatus = "pending" | "in_progress" | "ready" | "failed"
 
@@ -18,6 +19,8 @@ export interface MeasurementJob {
   status: MeasurementStatus
   address: string
   createdAt: string
+  /** Provider's own order id (EagleView OrderId), when it has one separate from the report id. */
+  orderId?: string
 }
 
 export interface MeasurementJobStatus {
@@ -51,10 +54,30 @@ export interface CreateJobOptions {
    * PrimaryProductId + AddOnProductIds by lib/quote-scope.
    */
   scopes?: string[]
+  /**
+   * Our own unique reference for this order. Sent to EagleView as the report's
+   * ReferenceID and echoed back on status webhooks as `RefId`.
+   */
+  refId?: string
+}
+
+/** PlaceOrder definitely did NOT reach EagleView (auth failure, rate limit). Safe to retry. */
+export class OrderNotPlacedError extends Error {}
+
+/** EagleView answered with a 4xx: the order was refused and nothing was charged. Do not retry as-is. */
+export class OrderRejectedError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+  }
 }
 
 export interface MeasurementProvider {
   readonly name: string
+  /** Numeric status codes (EagleView StatusId / SubStatusId). Optional: only real providers have them. */
+  getReportStatusCodes?(jobId: string): Promise<{ statusId: number; subStatusId: number }>
   createJob(
     address: string,
     structured?: EagleViewAddress,
@@ -106,15 +129,31 @@ const EAGLEVIEW_HOSTS = {
   production: "https://apicenter.eagleview.com",
 } as const
 
+/**
+ * Which EagleView environment this deployment may use. Only a production
+ * deployment can reach the production API, so Preview and Development always
+ * use the sandbox even if EAGLEVIEW_ENV or EAGLEVIEW_API_BASE are set wrongly.
+ */
+function eagleviewEnvironment(): keyof typeof EAGLEVIEW_HOSTS {
+  return isProductionEnv() && process.env.EAGLEVIEW_ENV === "production" ? "production" : "sandbox"
+}
+
+function eagleviewBaseUrl(): string {
+  const override = process.env.EAGLEVIEW_API_BASE?.trim()
+  if (override) {
+    if (!isProductionEnv() && !override.includes("sandbox")) {
+      throw new Error("Refusing to use a non-sandbox EagleView API host outside production")
+    }
+    return override
+  }
+  return EAGLEVIEW_HOSTS[eagleviewEnvironment()]
+}
+
 export class EagleViewProvider implements MeasurementProvider {
   readonly name = "eagleview"
-  // API host for placing/reading orders. Resolution order:
-  //   1. EAGLEVIEW_API_BASE (explicit override)
-  //   2. EAGLEVIEW_ENV=sandbox|production   (defaults to sandbox)
-  private readonly baseUrl =
-    process.env.EAGLEVIEW_API_BASE ??
-    EAGLEVIEW_HOSTS[(process.env.EAGLEVIEW_ENV as keyof typeof EAGLEVIEW_HOSTS) ?? "sandbox"] ??
-    EAGLEVIEW_HOSTS.sandbox
+  // API host for placing/reading orders: EAGLEVIEW_API_BASE (sandbox-only outside
+  // production), otherwise the host for eagleviewEnvironment().
+  private readonly baseUrl = eagleviewBaseUrl()
   // OAuth token endpoint. Documented default is the API Center host.
   private readonly tokenUrl = process.env.EAGLEVIEW_TOKEN_URL ?? "https://apicenter.eagleview.com/oauth2/v1/token"
   private readonly timeoutMs = Number(process.env.EAGLEVIEW_TIMEOUT_MS ?? 20000)
@@ -136,8 +175,13 @@ export class EagleViewProvider implements MeasurementProvider {
     const staticKey = process.env.EAGLEVIEW_API_KEY
     if (staticKey) return `Bearer ${staticKey}`
 
-    const clientId = process.env.EAGLEVIEW_CLIENT_ID
-    const clientSecret = process.env.EAGLEVIEW_CLIENT_SECRET
+    // The production host only accepts the production-approved client, so it has
+    // its own pair; the generic pair stays pointed at the sandbox for Preview.
+    const prodId = process.env.EAGLEVIEW_PROD_CLIENT_ID
+    const prodSecret = process.env.EAGLEVIEW_PROD_CLIENT_SECRET
+    const useProdPair = eagleviewEnvironment() === "production" && Boolean(prodId && prodSecret)
+    const clientId = useProdPair ? prodId : process.env.EAGLEVIEW_CLIENT_ID
+    const clientSecret = useProdPair ? prodSecret : process.env.EAGLEVIEW_CLIENT_SECRET
     if (!clientId || !clientSecret) {
       throw new Error(
         "EagleView is not configured. Set EAGLEVIEW_API_KEY, or EAGLEVIEW_CLIENT_ID + EAGLEVIEW_CLIENT_SECRET, or switch MEASUREMENT_PROVIDER=mock.",
@@ -186,13 +230,15 @@ export class EagleViewProvider implements MeasurementProvider {
     }
   }
 
-  // EagleView returns numeric status codes on a report. These map onto our
-  // simplified lifecycle. (3 = complete/available in the Measurement Orders API.)
+  // EagleView returns a numeric statusId plus a text status. Verified live:
+  // 2 = "In Process", 3 = "Pending - Need To ID" (still in progress), and the
+  // webhook docs define 5 = Completed. Only 5 / "Completed" is ready.
   private mapStatus(raw: unknown): MeasurementStatus {
-    const s = String(raw ?? "").toLowerCase()
-    if (["3", "complete", "completed", "ready", "available", "delivered"].includes(s)) return "ready"
-    if (["1", "2", "processing", "in_progress", "inprocess", "pending"].includes(s)) return "in_progress"
-    if (["failed", "error", "cancelled", "canceled", "rejected"].includes(s)) return "failed"
+    const s = String(raw ?? "").trim().toLowerCase()
+    if (["5", "complete", "completed", "ready", "available", "delivered"].includes(s)) return "ready"
+    if (["failed", "error", "cancelled", "canceled", "rejected", "closed"].includes(s)) return "failed"
+    if (["1", "2", "3", "4", "processing", "in_progress", "inprocess", "in process"].includes(s)) return "in_progress"
+    if (s.startsWith("pending")) return "in_progress"
     return "pending"
   }
 
@@ -261,6 +307,8 @@ export class EagleViewProvider implements MeasurementProvider {
           DeliveryProductId: deliveryProductId,
           MeasurementInstructionType: measurementInstructionType,
           ChangesInLast4Years: false,
+          // Our RoofPitch reference; EagleView echoes it back as RefId on webhooks.
+          ...(options?.refId ? { ReferenceId: options.refId } : {}),
           // Must be `AddOnProductIds` (an int array). `AddOnProducts` is silently
           // IGNORED by EagleView — the quote comes back at the base price with
           // AddOnProductPriceQuotes: null, so the add-on would never be ordered.
@@ -272,14 +320,29 @@ export class EagleViewProvider implements MeasurementProvider {
       ...(promoCode ? { PromoCode: promoCode } : {}),
     }
 
+    // Getting a token happens before anything is sent, so a failure here is a
+    // certain "not placed" and safe to retry.
+    let headers: Record<string, string>
+    try {
+      headers = (await this.headers()) as Record<string, string>
+    } catch (err) {
+      throw new OrderNotPlacedError(`EagleView auth failed before PlaceOrder: ${(err as Error).message}`)
+    }
+
+    // From here on a timeout or network error is AMBIGUOUS: EagleView may have
+    // accepted (and charged) the order. Those errors propagate unchanged and the
+    // worker records the order as "submission uncertain" instead of retrying.
     const res = await this.fetchWithTimeout(`${this.baseUrl}/v2/Order/PlaceOrder`, {
       method: "POST",
-      headers: await this.headers(),
+      headers,
       body: JSON.stringify(body),
     })
     if (!res.ok) {
-      const detail = await res.text().catch(() => "")
-      throw new Error(`EagleView PlaceOrder failed (${res.status}). ${detail.slice(0, 300)}`)
+      const detail = (await res.text().catch(() => "")).slice(0, 300)
+      const message = `EagleView PlaceOrder failed (${res.status}). ${detail}`
+      if (res.status === 429) throw new OrderNotPlacedError(message)
+      if (res.status >= 400 && res.status < 500 && res.status !== 408) throw new OrderRejectedError(message, res.status)
+      throw new Error(message)
     }
     // Docs show `[{ OrderId, ReportIds }]`; sandbox returns the bare object.
     // firstOf() handles both.
@@ -299,7 +362,21 @@ export class EagleViewProvider implements MeasurementProvider {
       status: "in_progress",
       address,
       createdAt: new Date().toISOString(),
+      orderId: data.OrderId != null ? String(data.OrderId) : undefined,
     }
+  }
+
+  /** Raw EagleView status codes for a report (GetReport). Used by the polling fallback. */
+  async getReportStatusCodes(jobId: string): Promise<{ statusId: number; subStatusId: number }> {
+    const data = firstOf(await this.getReportDetails(jobId))
+    const statusId = Number(data.StatusId ?? data.statusId)
+    const subStatusId = Number(data.SubStatusId ?? data.subStatusId)
+    if (Number.isInteger(statusId)) {
+      return { statusId, subStatusId: Number.isInteger(subStatusId) ? subStatusId : 0 }
+    }
+    // No numeric code in the payload: fall back to the text status mapping.
+    const status = await this.getStatus(jobId)
+    return { statusId: status.status === "ready" ? 5 : 2, subStatusId: 0 }
   }
 
   /** Report status. Maps to EagleView `GET /v3/Report/GetReport?reportId=`. */

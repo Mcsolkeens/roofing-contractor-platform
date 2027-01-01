@@ -2,6 +2,17 @@ import { NextResponse } from "next/server"
 import { isAuthenticated } from "@/lib/admin-auth"
 import { getContractorRepository, type ContractorStatus, type ContractorVerification } from "@/lib/workflow/repository"
 
+/** Permanently remove a contractor (spam or test applications). */
+export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  if (!(await isAuthenticated())) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 })
+  }
+  const { id } = await params
+  const removed = await getContractorRepository().remove(id)
+  if (!removed) return NextResponse.json({ error: "not_found" }, { status: 404 })
+  return NextResponse.json({ ok: true })
+}
+
 /** Approve or reject a contractor application. */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   if (!(await isAuthenticated())) {

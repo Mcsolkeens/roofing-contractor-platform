@@ -11,7 +11,8 @@
  * interfaces, so switching drivers changes nothing else.
  */
 
-import { query } from "@/lib/db"
+import { previewDatabaseUrl, query, queryRead, resolveDataDriver } from "@/lib/db"
+import { isProductionEnv } from "@/lib/runtime-env"
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -32,8 +33,10 @@ export interface Contractor {
   description?: string
   /** Year the company was established, e.g. 2008. */
   yearEstablished?: number
-  /** Company logo as a data URL (uploaded on the application form). */
+  /** Legacy logo URL retained for profiles created before S3 storage. */
   logoUrl?: string
+  /** Private S3 object key for the company logo. */
+  logoKey?: string
   website?: string
   onboarding?: Record<string, unknown>
   verifiedBusiness: boolean
@@ -61,6 +64,7 @@ export interface ContractorInput {
   description?: string
   yearEstablished?: number
   logoUrl?: string
+  logoKey?: string
   website?: string
   onboarding?: Record<string, unknown>
 }
@@ -92,12 +96,22 @@ export interface MeasurementRequest {
 /* Interfaces                                                          */
 /* ------------------------------------------------------------------ */
 
+/** Thrown by `ContractorRepository.create` when another contractor already uses the email (case-insensitive). */
+export class DuplicateContractorEmailError extends Error {
+  constructor() {
+    super("A contractor with this email address already exists.")
+    this.name = "DuplicateContractorEmailError"
+  }
+}
+
 export interface ContractorRepository {
   create(input: ContractorInput): Promise<Contractor>
-  listByStatus(status: ContractorStatus | "all"): Promise<Contractor[]>
+  /** Pass `replica: true` for public, read-only listings that may be served by the Aurora reader endpoint. */
+  listByStatus(status: ContractorStatus | "all", opts?: { replica?: boolean }): Promise<Contractor[]>
   getById(id: string): Promise<Contractor | undefined>
   setStatus(id: string, status: ContractorStatus): Promise<Contractor>
   setVerification(id: string, verification: Partial<ContractorVerification>): Promise<Contractor>
+  remove(id: string): Promise<boolean>
   findNearest(postalCode: string, limit: number): Promise<Contractor[]>
   findByIds(ids: string[]): Promise<Contractor[]>
 }
@@ -111,6 +125,7 @@ export interface MeasurementRequestRepository {
   findById(id: string): Promise<MeasurementRequest | undefined>
   findByJobId(jobId: string): Promise<MeasurementRequest | undefined>
   listRecent(limit: number): Promise<MeasurementRequest[]>
+  remove(id: string): Promise<boolean>
   /** Requests whose measurement was ordered but is not yet finished. */
   listInProgress(): Promise<MeasurementRequest[]>
 }
@@ -178,6 +193,10 @@ const memRequests = new Map<string, MeasurementRequest>()
 
 export class InMemoryContractorRepository implements ContractorRepository {
   async create(input: ContractorInput): Promise<Contractor> {
+    const email = input.email.toLowerCase()
+    if (memContractors.some((existing) => existing.email.toLowerCase() === email)) {
+      throw new DuplicateContractorEmailError()
+    }
     const contractor: Contractor = {
       id: `c_${Date.now()}`,
       ...input,
@@ -200,6 +219,13 @@ export class InMemoryContractorRepository implements ContractorRepository {
 
   async getById(id: string): Promise<Contractor | undefined> {
     return memContractors.find((c) => c.id === id)
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const index = memContractors.findIndex((c) => c.id === id)
+    if (index === -1) return false
+    memContractors.splice(index, 1)
+    return true
   }
 
   async setStatus(id: string, status: ContractorStatus): Promise<Contractor> {
@@ -280,6 +306,10 @@ export class InMemoryMeasurementRequestRepository implements MeasurementRequestR
       .slice(0, limit)
   }
 
+  async remove(id: string): Promise<boolean> {
+    return memRequests.delete(id)
+  }
+
   async listInProgress(): Promise<MeasurementRequest[]> {
     return Array.from(memRequests.values()).filter(
       (r) => r.status === "measurement_ordered" && Boolean(r.jobId),
@@ -303,6 +333,7 @@ interface ContractorRow {
   description: string | null
   year_established: number | null
   logo_url: string | null
+  logo_key: string | null
   website: string | null
   onboarding: Record<string, unknown> | null
   verified_business: boolean
@@ -329,6 +360,7 @@ function mapContractor(r: ContractorRow): Contractor {
     description: r.description ?? undefined,
     yearEstablished: r.year_established ?? undefined,
     logoUrl: r.logo_url ?? undefined,
+    logoKey: r.logo_key ?? undefined,
     website: r.website ?? undefined,
     onboarding: r.onboarding ?? {},
     verifiedBusiness: r.verified_business ?? false,
@@ -343,34 +375,49 @@ function mapContractor(r: ContractorRow): Contractor {
 
 export class DbContractorRepository implements ContractorRepository {
   async create(input: ContractorInput): Promise<Contractor> {
-    const { rows } = await query<ContractorRow>(
-      `INSERT INTO contractors (
-         company, contact_name, email, phone, service_area, postal_prefix, specialties,
-         description, year_established, logo_url, website, onboarding
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-      [
-        input.company,
-        input.contactName,
-        input.email,
-        input.phone ?? null,
-        input.serviceArea ?? null,
-        input.postalPrefix ?? null,
-        input.specialties,
-        input.description ?? null,
-        input.yearEstablished ?? null,
-        input.logoUrl ?? null,
-        input.website ?? null,
-        JSON.stringify(input.onboarding ?? {}),
-      ],
-    )
-    return mapContractor(rows[0])
+    // Without a unique index the NOT EXISTS guard is the duplicate check; two
+    // simultaneous submissions can still both pass it until the index is added.
+    // SQLSTATE 23505 is handled below so the index will surface the same error.
+    try {
+      const { rows } = await query<ContractorRow>(
+        `INSERT INTO contractors (
+           company, contact_name, email, phone, service_area, postal_prefix, specialties,
+           description, year_established, logo_url, logo_key, website, onboarding
+         )
+         SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text[],
+                $8::text, $9::integer, $10::text, $11::text, $12::text, $13::jsonb
+         WHERE NOT EXISTS (SELECT 1 FROM contractors WHERE lower(email) = lower($3::text))
+         RETURNING *`,
+        [
+          input.company,
+          input.contactName,
+          input.email,
+          input.phone ?? null,
+          input.serviceArea ?? null,
+          input.postalPrefix ?? null,
+          input.specialties,
+          input.description ?? null,
+          input.yearEstablished ?? null,
+          input.logoUrl ?? null,
+          input.logoKey ?? null,
+          input.website ?? null,
+          JSON.stringify(input.onboarding ?? {}),
+        ],
+      )
+      if (!rows[0]) throw new DuplicateContractorEmailError()
+      return mapContractor(rows[0])
+    } catch (err) {
+      if ((err as { code?: string }).code === "23505") throw new DuplicateContractorEmailError()
+      throw err
+    }
   }
 
-  async listByStatus(status: ContractorStatus | "all"): Promise<Contractor[]> {
+  async listByStatus(status: ContractorStatus | "all", opts?: { replica?: boolean }): Promise<Contractor[]> {
+    const run = opts?.replica ? queryRead : query
     const { rows } =
       status === "all"
-        ? await query<ContractorRow>(`SELECT * FROM contractors ORDER BY created_at DESC`)
-        : await query<ContractorRow>(
+        ? await run<ContractorRow>(`SELECT * FROM contractors ORDER BY created_at DESC`)
+        : await run<ContractorRow>(
             `SELECT * FROM contractors WHERE status = $1 ORDER BY created_at DESC`,
             [status],
           )
@@ -378,8 +425,13 @@ export class DbContractorRepository implements ContractorRepository {
   }
 
   async getById(id: string): Promise<Contractor | undefined> {
-    const { rows } = await query<ContractorRow>(`SELECT * FROM contractors WHERE id = $1`, [id])
+    const { rows } = await queryRead<ContractorRow>(`SELECT * FROM contractors WHERE id = $1`, [id])
     return rows[0] ? mapContractor(rows[0]) : undefined
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const { rows } = await query<{ id: string }>(`DELETE FROM contractors WHERE id = $1 RETURNING id`, [id])
+    return rows.length > 0
   }
 
   async setStatus(id: string, status: ContractorStatus): Promise<Contractor> {
@@ -425,7 +477,7 @@ export class DbContractorRepository implements ContractorRepository {
     // Only approved contractors whose service area (FSA) is in the same metro
     // area (letter+digit). No broad fallback — an unserved area returns none.
     // Exact FSA matches are ranked first.
-    const { rows } = await query<ContractorRow>(
+    const { rows } = await queryRead<ContractorRow>(
       `SELECT * FROM contractors
        WHERE status = 'approved'
          AND UPPER(LEFT(postal_prefix, 2)) = $1
@@ -438,7 +490,7 @@ export class DbContractorRepository implements ContractorRepository {
 
   async findByIds(ids: string[]): Promise<Contractor[]> {
     if (ids.length === 0) return []
-    const { rows } = await query<ContractorRow>(
+    const { rows } = await queryRead<ContractorRow>(
       `SELECT * FROM contractors WHERE id = ANY($1::uuid[])`,
       [ids],
     )
@@ -561,6 +613,19 @@ export class DbMeasurementRequestRepository implements MeasurementRequestReposit
     return Promise.all(rows.map(mapRequest))
   }
 
+  async remove(id: string): Promise<boolean> {
+    await query(
+      `DELETE FROM report_files
+       WHERE starts_with(key, 'reports/' || (SELECT job_id FROM measurement_requests WHERE id = $1) || '/')`,
+      [id],
+    )
+    const { rows } = await query<{ id: string }>(
+      `DELETE FROM measurement_requests WHERE id = $1 RETURNING id`,
+      [id],
+    )
+    return rows.length > 0
+  }
+
   async listInProgress(): Promise<MeasurementRequest[]> {
     const { rows } = await query<RequestRow>(
       `SELECT * FROM measurement_requests
@@ -575,16 +640,50 @@ export class DbMeasurementRequestRepository implements MeasurementRequestReposit
 /* Factories                                                           */
 /* ------------------------------------------------------------------ */
 
-function useAurora(): boolean {
-  const driver = (process.env.DATA_DRIVER || "").toLowerCase()
-  if (driver === "aurora" || driver === "db" || driver === "postgres") return true
-  if (driver === "memory") return false
-  // Auto mode: only talk to a database when an explicit connection string is set.
-  // We deliberately do NOT switch to Aurora just because PGHOST exists (the
-  // Aurora integration always injects PGHOST), because Aurora IAM auth cannot
-  // complete inside the v0 preview sandbox and would 500 every DB call. To use
-  // Aurora in the cloud, set DATA_DRIVER=aurora on the Vercel project.
-  return Boolean(process.env.DATABASE_URL)
+/**
+ * Why the repositories are (or are not) backed by Postgres. Preview and
+ * Development resolve the plain-URL database through previewDatabaseUrl(), the
+ * same function the connection pool uses, so selection and connection can never
+ * disagree. Production keeps requiring DATABASE_URL for the url/local drivers and
+ * uses the Aurora target for aurora/db/postgres/auto.
+ */
+function selectRepositoryDriver(): { postgres: boolean; reason?: string } {
+  const driver = resolveDataDriver()
+  if (driver === "memory") return { postgres: false, reason: "DATA_DRIVER=memory" }
+  if (driver === "url" || driver === "local") {
+    const hasUrl = isProductionEnv() ? Boolean(process.env.DATABASE_URL) : Boolean(previewDatabaseUrl())
+    return hasUrl
+      ? { postgres: true }
+      : { postgres: false, reason: `DATA_DRIVER=${driver} but no database URL (DATABASE_URL or NEON_DATABASE_URL) is set` }
+  }
+  if (driver === "aurora" || driver === "db" || driver === "postgres" || driver === "auto") return { postgres: true }
+  throw new Error(`Unsupported DATA_DRIVER: ${driver}`)
+}
+
+export function useAurora(): boolean {
+  const selection = selectRepositoryDriver()
+  if (!selection.postgres) warnMemoryOnce(selection.reason ?? "no database configured")
+  return selection.postgres
+}
+
+/** What the repositories are actually doing right now, for the admin status endpoint. */
+export function repositoryStatus(): {
+  driver: "postgres" | "memory"
+  reason?: string
+  runtimeFallback: boolean
+} {
+  const selection = selectRepositoryDriver()
+  if (!selection.postgres) return { driver: "memory", reason: selection.reason, runtimeFallback: false }
+  return { driver: "postgres", runtimeFallback: dbUnavailable }
+}
+
+const warnedMemoryReasons = new Set<string>()
+
+/** Non-production only: tell the operator once per process that data is not being persisted. */
+function warnMemoryOnce(reason: string) {
+  if (isProductionEnv() || warnedMemoryReasons.has(reason)) return
+  warnedMemoryReasons.add(reason)
+  console.warn(`[roofpitch] WARNING: using in-memory storage, data will not persist (${reason}).`)
 }
 
 /**
@@ -597,9 +696,9 @@ function useAurora(): boolean {
 let dbUnavailable = false
 
 /**
- * Wraps a database repository so any failing async method transparently falls
- * back to an in-memory implementation. Keeps production functional while the
- * Aurora connection is being provisioned.
+ * Read methods may fall back to seeded in-memory data while Aurora is being
+ * provisioned. Writes always fail visibly so the app never claims data was saved
+ * when it only exists in a process-local map.
  */
 function withFallback<T extends object>(primary: T, fallback: T): T {
   return new Proxy(primary, {
@@ -608,16 +707,23 @@ function withFallback<T extends object>(primary: T, fallback: T): T {
       if (typeof primaryValue !== "function") return primaryValue
       const fallbackValue = Reflect.get(fallback, prop, fallback)
       return async (...args: unknown[]) => {
-        if (dbUnavailable) {
+        const readMethods = new Set([
+          "listByStatus", "getById", "findNearest", "findByIds",
+          "findById", "findByJobId", "listRecent", "listInProgress",
+        ])
+        // Production must never show homeowners demo data: fail visibly instead.
+        const canUseFallback =
+          readMethods.has(String(prop)) && !isProductionEnv()
+        if (dbUnavailable && canUseFallback) {
           return (fallbackValue as (...a: unknown[]) => unknown).apply(fallback, args)
         }
         try {
           return await (primaryValue as (...a: unknown[]) => Promise<unknown>).apply(target, args)
         } catch (err) {
+          if (err instanceof DuplicateContractorEmailError) throw err
           dbUnavailable = true
-          console.log(
-            `[v0] Database unavailable (${String(prop)}): ${(err as Error).message}. Falling back to in-memory store.`,
-          )
+          if (!canUseFallback) throw err
+          warnMemoryOnce(`database call ${String(prop)} failed: ${(err as Error).message}`)
           return (fallbackValue as (...a: unknown[]) => unknown).apply(fallback, args)
         }
       }

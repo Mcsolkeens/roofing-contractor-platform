@@ -172,7 +172,9 @@ export function HomeownerQuiz() {
   const [color, setColor] = useState<string | null>(null)
   const [email, setEmail] = useState("")
   const [submitted, setSubmitted] = useState(false)
+  const [orderRef, setOrderRef] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
 
   const [contractors, setContractors] = useState<PublicContractor[]>([])
   const [loadingContractors, setLoadingContractors] = useState(false)
@@ -254,7 +256,7 @@ export function HomeownerQuiz() {
         [detailsSummary, shingle ? `Shingle: ${shingle}` : ""].filter(Boolean).join(" | ") ||
         formatScopes(scopes)
 
-      await fetch("/api/measurement", {
+      const res = await fetch("/api/measurement", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -267,11 +269,17 @@ export function HomeownerQuiz() {
           contractorIds: selectedIds,
         }),
       })
-    } catch (err) {
-      console.log("[v0] measurement request failed:", (err as Error).message)
+      const data = (await res.json().catch(() => null)) as { refId?: string | null; error?: string } | null
+      if (!res.ok) {
+        setSubmitError(data?.error ?? "We could not submit your request. Please try again.")
+        return
+      }
+      setOrderRef(data?.refId ?? null)
+      setSubmitted(true)
+    } catch {
+      setSubmitError("We could not reach the server. Check your connection and try again.")
     } finally {
       setSubmitting(false)
-      setSubmitted(true)
     }
   }
 
@@ -293,6 +301,8 @@ export function HomeownerQuiz() {
     setColor(null)
     setEmail("")
     setSubmitted(false)
+    setOrderRef(null)
+    setSubmitError(null)
     setContractors([])
     setSelectedIds([])
   }
@@ -402,6 +412,15 @@ export function HomeownerQuiz() {
                     />
                   </div>
                 </div>
+
+                {submitError && (
+                  <p
+                    role="alert"
+                    className="mb-6 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+                  >
+                    {submitError}
+                  </p>
+                )}
 
                 {/* Scope — what to quote for (drives the report we order) */}
                 {current.kind === "scope" && (
@@ -931,6 +950,12 @@ export function HomeownerQuiz() {
                   <span className="font-medium text-foreground">{postal}</span>. Our team is
                   reviewing it and will be in touch with your free quotes soon.
                 </p>
+                {orderRef && (
+                  <p className="mt-4 rounded-md border bg-muted px-4 py-2 text-sm text-muted-foreground">
+                    Your reference:{" "}
+                    <span className="font-mono font-semibold tracking-wide text-foreground">{orderRef}</span>
+                  </p>
+                )}
                 {email && (
                   <p className="mt-3 max-w-sm text-sm text-muted-foreground">
                     We&apos;ll reach out at{" "}
