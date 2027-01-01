@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { isAuthenticated } from "@/lib/admin-auth"
 import { describeDatabaseTarget, pingDatabase, pingReader, query, resolveDataDriver } from "@/lib/db"
 import { CONTRACTOR_ADDED_COLUMNS } from "@/lib/migrate-sql"
+import { describeMeasurementConfig } from "@/lib/providers/measurement"
 import { repositoryStatus } from "@/lib/workflow/repository"
 
 export const runtime = "nodejs"
@@ -126,6 +127,7 @@ export async function GET() {
     target: describeDatabaseTarget(),
     tables,
     contractorColumns,
+    measurement: describeMeasurementConfig(),
     schemaReady: tables ? EXPECTED_TABLES.every((t) => tables[t] !== null) : false,
   })
 }
