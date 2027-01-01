@@ -8,6 +8,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
+    "test": "node --experimental-transform-types --import ./tests/register.mjs --test tests/*.test.ts",
     "check:sql-sync": "node scripts/check-sql-sync.mjs"
   },
   "dependencies": {

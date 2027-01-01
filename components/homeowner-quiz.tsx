@@ -13,6 +13,7 @@ import {
   Loader2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { buildOrderAddress, CA_PROVINCES, US_STATES } from "@/lib/address"
 import { manufacturers, findManufacturer, findLine } from "@/lib/shingle-brands"
 import { quoteScopeOptions, formatScopes, type QuoteScopeId } from "@/lib/quote-scope"
 import { HouseDiagram, scopeColors } from "@/components/house-diagram"
@@ -167,6 +168,8 @@ export function HomeownerQuiz() {
   const [answers, setAnswers] = useState<Answers>({})
   const [postal, setPostal] = useState("")
   const [address, setAddress] = useState("")
+  const [city, setCity] = useState("")
+  const [region, setRegion] = useState("")
   const [manufacturerId, setManufacturerId] = useState<string | null>(null)
   const [lineId, setLineId] = useState<string | null>(null)
   const [color, setColor] = useState<string | null>(null)
@@ -180,7 +183,10 @@ export function HomeownerQuiz() {
   const [loadingContractors, setLoadingContractors] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
 
-  const postalValid = postal.trim().length >= 3
+  const addressCheck = buildOrderAddress({ street: address, city, region, postalCode: postal })
+  const addressFieldValues = { street: address, city, region, postalCode: postal }
+  const addressError =
+    !addressCheck.ok && addressFieldValues[addressCheck.field].trim() ? addressCheck.error : null
   const activeManufacturer = findManufacturer(manufacturerId)
   const activeLine = findLine(manufacturerId, lineId)
   const roofSelected = scopes.includes("roof")
@@ -261,7 +267,9 @@ export function HomeownerQuiz() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           postalCode: postal,
-          address: address || postal,
+          street: address,
+          city,
+          region,
           scopes,
           product,
           color: resolveColorLabel(),
@@ -296,6 +304,8 @@ export function HomeownerQuiz() {
     setAnswers({})
     setPostal("")
     setAddress("")
+    setCity("")
+    setRegion("")
     setManufacturerId(null)
     setLineId(null)
     setColor(null)
@@ -321,7 +331,7 @@ export function HomeownerQuiz() {
         return Array.isArray(value) ? value.length > 0 : Boolean(value)
       }
       case "address":
-        return postalValid
+        return addressCheck.ok
       case "brand":
         return Boolean(manufacturerId)
       case "line":
@@ -583,15 +593,59 @@ export function HomeownerQuiz() {
                     <div className="mt-6 space-y-4">
                       <div>
                         <label htmlFor="address" className="mb-2 block text-sm font-medium">
-                          Street address <span className="text-muted-foreground">(optional)</span>
+                          Street address
                         </label>
                         <input
                           id="address"
                           value={address}
                           onChange={(e) => setAddress(e.target.value)}
-                          placeholder="e.g. 123 King St W, Toronto, ON"
+                          autoComplete="address-line1"
+                          placeholder="e.g. 123 King St W"
                           className="h-12 w-full rounded-lg border border-input bg-background px-3 text-base outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/30"
                         />
+                      </div>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <div>
+                          <label htmlFor="city" className="mb-2 block text-sm font-medium">
+                            City or town
+                          </label>
+                          <input
+                            id="city"
+                            value={city}
+                            onChange={(e) => setCity(e.target.value)}
+                            autoComplete="address-level2"
+                            placeholder="e.g. Toronto"
+                            className="h-12 w-full rounded-lg border border-input bg-background px-3 text-base outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/30"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="region" className="mb-2 block text-sm font-medium">
+                            Province or state
+                          </label>
+                          <select
+                            id="region"
+                            value={region}
+                            onChange={(e) => setRegion(e.target.value)}
+                            autoComplete="address-level1"
+                            className="h-12 w-full rounded-lg border border-input bg-background px-3 text-base outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/30"
+                          >
+                            <option value="">Select</option>
+                            <optgroup label="Canada">
+                              {Object.entries(CA_PROVINCES).map(([code, name]) => (
+                                <option key={code} value={code}>
+                                  {name}
+                                </option>
+                              ))}
+                            </optgroup>
+                            <optgroup label="United States">
+                              {Object.entries(US_STATES).map(([code, name]) => (
+                                <option key={code} value={code}>
+                                  {name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          </select>
+                        </div>
                       </div>
                       <div>
                         <label htmlFor="postal" className="mb-2 block text-sm font-medium">
@@ -608,6 +662,11 @@ export function HomeownerQuiz() {
                           />
                         </div>
                       </div>
+                      {addressError && (
+                        <p role="alert" className="text-sm font-medium text-destructive">
+                          {addressError}
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}

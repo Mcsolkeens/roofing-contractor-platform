@@ -22,6 +22,7 @@
 import { getMeasurementProvider, annotateMockJob } from "@/lib/providers/measurement"
 import { getEmailProvider } from "@/lib/providers/email"
 import { getStorageProvider } from "@/lib/providers/storage"
+import type { OrderAddress } from "@/lib/address"
 import { resolveEagleViewProducts } from "@/lib/quote-scope"
 import { createOrder, orderTrackingEnabled } from "@/lib/eagleview/orders"
 import { enqueueJob } from "@/lib/eagleview/queue"
@@ -32,8 +33,11 @@ import {
 } from "@/lib/workflow/repository"
 
 export interface StartRequestInput {
+  /** One-line display form of the property address. */
   address: string
   postalCode: string
+  /** Validated address parts (including country) that are sent to EagleView as-is. */
+  orderAddress: OrderAddress
   product: string
   color: string
   /**
@@ -85,7 +89,7 @@ export async function startMeasurementRequest(input: StartRequestInput): Promise
       scopes: input.scopes ?? [],
       address: {
         display: input.address,
-        structured: { address: input.address, city: "", state: "", zip: input.postalCode },
+        structured: { ...input.orderAddress },
       },
       primaryProductId,
       deliveryProductId: Number(process.env.EAGLEVIEW_DELIVERY_PRODUCT_ID ?? 8),
@@ -110,12 +114,7 @@ export async function startMeasurementRequest(input: StartRequestInput): Promise
   //    provider (and the mock PDF) can use the postal code.
   const job = await measurement.createJob(
     input.address,
-    {
-      address: input.address,
-      city: "",
-      state: "",
-      zip: input.postalCode,
-    },
+    input.orderAddress,
     // Scope decides the report/add-ons the provider orders.
     { scopes: input.scopes },
   )

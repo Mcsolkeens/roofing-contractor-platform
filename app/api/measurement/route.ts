@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { buildOrderAddress, formatAddress, parseFreeTextAddress } from "@/lib/address"
 import { startMeasurementRequest } from "@/lib/workflow/measurement-workflow"
 import { kickWorker } from "@/lib/eagleview/dispatch"
 
@@ -8,7 +9,7 @@ export const maxDuration = 60
 export async function POST(request: Request) {
   try {
     const body = await request.json()
-    const { postalCode, product, color, address, homeownerEmail, contractorIds, scopes } =
+    const { postalCode, product, color, address, street, city, region, homeownerEmail, contractorIds, scopes } =
       body ?? {}
 
     if (!postalCode || !product) {
@@ -22,9 +23,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "at least one scope is required" }, { status: 400 })
     }
 
+    // The property address must be complete: EagleView measures a specific
+    // building. Separate fields are preferred; a single free-text line is still
+    // parsed for older clients. Country comes from the postal code, never a default.
+    const hasSeparateFields = Boolean(street || city || region)
+    const parts = hasSeparateFields ? { street, city, region } : parseFreeTextAddress(address, postalCode)
+    const resolved = buildOrderAddress({ ...parts, postalCode })
+    if (!resolved.ok) {
+      return NextResponse.json({ error: resolved.error, field: resolved.field }, { status: 400 })
+    }
+    const orderAddress = resolved.value
+
     const started = await startMeasurementRequest({
-      address: address ?? postalCode,
-      postalCode,
+      address: formatAddress(orderAddress),
+      postalCode: orderAddress.zip,
+      orderAddress,
       product,
       color: color ?? "",
       scopes: rawScopes,

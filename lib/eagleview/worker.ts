@@ -83,6 +83,7 @@ async function submitOrderJob(job: JobRow): Promise<void> {
     city: string
     state: string
     zip: string
+    country?: string
   }
   const display = stored.display ?? structured.address
 

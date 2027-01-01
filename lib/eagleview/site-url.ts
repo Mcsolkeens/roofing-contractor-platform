@@ -13,7 +13,25 @@ export const WEBHOOK_PATH = "/api/webhooks/eagleview/OrderStatusUpdate"
  */
 export function getPublicOrigin(): string | null {
   const configured = (process.env.APP_BASE_URL ?? process.env.NEXT_PUBLIC_SITE_URL)?.trim()
-  return configured ? configured.replace(/\/+$/, "") : null
+  if (!configured) return null
+  return parseOrigin(configured)
+}
+
+/** Only an absolute http(s) URL is a usable origin; anything else is treated as not configured. */
+function parseOrigin(value: string): string | null {
+  try {
+    const url = new URL(value)
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`
+  } catch {
+    return null
+  }
+}
+
+/** True when APP_BASE_URL / NEXT_PUBLIC_SITE_URL is set but is not a valid http(s) URL. */
+export function publicOriginIsInvalid(): boolean {
+  const configured = (process.env.APP_BASE_URL ?? process.env.NEXT_PUBLIC_SITE_URL)?.trim()
+  return Boolean(configured) && parseOrigin(configured as string) === null
 }
 
 /**
@@ -28,7 +46,11 @@ export function getWebhookUrl(): { url: string; isPlaceholder: boolean; source: 
   const origin = getPublicOrigin()
   return origin
     ? { url: `${origin}${WEBHOOK_PATH}`, isPlaceholder: false, source: "APP_BASE_URL / NEXT_PUBLIC_SITE_URL" }
-    : { url: `${WEBHOOK_PLACEHOLDER_ORIGIN}${WEBHOOK_PATH}`, isPlaceholder: true, source: "placeholder" }
+    : {
+        url: `${WEBHOOK_PLACEHOLDER_ORIGIN}${WEBHOOK_PATH}`,
+        isPlaceholder: true,
+        source: publicOriginIsInvalid() ? "placeholder (APP_BASE_URL is set but is not a valid http(s) URL)" : "placeholder",
+      }
 }
 
 /** Absolute link for emails; falls back to a relative path when no origin is known. */

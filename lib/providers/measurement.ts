@@ -7,6 +7,7 @@
  * and wire it into the factory at the bottom of this file — nothing else changes.
  */
 
+import { orderableAddressError } from "@/lib/address"
 import { generateReportPdf, generateMaterialsPdf } from "@/lib/mock-report"
 import { resolveEagleViewProducts } from "@/lib/quote-scope"
 import { isProductionEnv } from "@/lib/runtime-env"
@@ -97,17 +98,6 @@ export interface MeasurementProvider {
 function firstOf(value: unknown): Record<string, unknown> {
   const v = Array.isArray(value) ? value[0] : value
   return (v ?? {}) as Record<string, unknown>
-}
-
-/** Best-effort parse of "123 Main St, City, ST 12345" into EagleView parts. */
-function parseAddress(raw: string): EagleViewAddress {
-  const parts = raw.split(",").map((p) => p.trim()).filter(Boolean)
-  const address = parts[0] ?? raw
-  const city = parts[1] ?? ""
-  const stateZip = (parts[2] ?? "").split(/\s+/).filter(Boolean)
-  const state = stateZip[0] ?? ""
-  const zip = stateZip[1] ?? ""
-  return { address, city, state, zip, country: "US" }
 }
 
 /* ------------------------------------------------------------------ */
@@ -247,15 +237,22 @@ export class EagleViewProvider implements MeasurementProvider {
    * The returned report id is used as our job id for status + file retrieval.
    *
    * Note: in the sandbox, PlaceOrder only succeeds for EagleView's pre-loaded
-   * addresses. `structured` lets callers pass the exact address parts; otherwise
-   * we do a best-effort parse of a single-line address string.
+   * addresses. `structured` carries the exact address parts, including the
+   * country. Nothing is guessed or defaulted here: an incomplete address is
+   * refused before any request leaves the server.
    */
   async createJob(
     address: string,
     structured?: EagleViewAddress,
     options?: CreateJobOptions,
   ): Promise<MeasurementJob> {
-    const addr = structured ?? parseAddress(address)
+    const addressProblem = structured
+      ? orderableAddressError(structured)
+      : "no structured address (street, city, province or state, postal code, country) was provided"
+    if (!structured || addressProblem) {
+      throw new OrderRejectedError(`EagleView order not sent: ${addressProblem}`, 400)
+    }
+    const addr = structured
     // The homeowner's quote scope picks the products. Base is product 31 =
     // "Premium - Residential", EagleView's comprehensive roof report: 3D roof
     // diagram (detailed drawings), all critical measurements, and a waste
@@ -288,7 +285,7 @@ export class EagleViewProvider implements MeasurementProvider {
       City: addr.city,
       State: addr.state,
       Zip: addr.zip,
-      Country: addr.country ?? "US",
+      Country: addr.country,
       AddressType: addressType,
     }
     if (Number.isFinite(addr.latitude as number)) reportAddresses.Latitude = addr.latitude
