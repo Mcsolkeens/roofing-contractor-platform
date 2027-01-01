@@ -569,3 +569,57 @@ export function getMeasurementProvider(): MeasurementProvider {
       throw new Error(`Unknown MEASUREMENT_PROVIDER: "${name}"`)
   }
 }
+
+/**
+ * Read-only description of what this deployment would do for a measurement order,
+ * resolved with the same rules as the provider above. Reports resolved modes and
+ * booleans only; it never returns credentials or the promo code itself.
+ */
+export function describeMeasurementConfig() {
+  const configuredProvider = process.env.MEASUREMENT_PROVIDER ?? "mock"
+  const provider = configuredProvider === "eagleview" || configuredProvider === "mock" ? configuredProvider : "invalid"
+  const promoCodeSet = Boolean(process.env.EAGLEVIEW_PROMO_CODE?.trim())
+
+  if (provider !== "eagleview") {
+    return {
+      provider,
+      providerVariableSet: process.env.MEASUREMENT_PROVIDER !== undefined,
+      productionDeployment: isProductionEnv(),
+      callsEagleView: false,
+      eagleviewEnvironment: null,
+      apiHost: null,
+      credentials: null,
+      promoCodeSet,
+      attachesPromoCode: false,
+    }
+  }
+
+  const environment = eagleviewEnvironment()
+  let apiHost: string | null
+  try {
+    apiHost = new URL(eagleviewBaseUrl()).host
+  } catch {
+    apiHost = null
+  }
+  const hasProdPair = Boolean(process.env.EAGLEVIEW_PROD_CLIENT_ID && process.env.EAGLEVIEW_PROD_CLIENT_SECRET)
+  const hasSandboxPair = Boolean(process.env.EAGLEVIEW_CLIENT_ID && process.env.EAGLEVIEW_CLIENT_SECRET)
+  const credentials = process.env.EAGLEVIEW_API_KEY
+    ? "static_api_key"
+    : environment === "production" && hasProdPair
+      ? "production_client_pair"
+      : hasSandboxPair
+        ? "sandbox_client_pair"
+        : "missing"
+
+  return {
+    provider,
+    providerVariableSet: true,
+    productionDeployment: isProductionEnv(),
+    callsEagleView: true,
+    eagleviewEnvironment: environment,
+    apiHost,
+    credentials,
+    promoCodeSet,
+    attachesPromoCode: promoCodeSet,
+  }
+}
